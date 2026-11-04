@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<script src="/amatu.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Amatu PDF</title>
+<meta name="description" content="Amatu PDF — buka, edit, gabung, susun, tanda tangan, watermark, kompres, dan tingkatkan resolusi PDF langsung di perangkat.">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d92d20'/%3E%3Cpath d='M10 6h9l5 5v15H10z' fill='%23fff'/%3E%3Cpath d='M19 6l5 5h-5z' fill='%23fbb4ae'/%3E%3Cpath d='M13 16h8M13 20h8' stroke='%23d92d20' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/app.css?v=2026110401">
+</head>
+<body>
+<div id="home" hidden></div>
+<div id="ws" hidden></div>
+<div id="modals"></div>
+<div id="busy" hidden><div class="busy-card"><div class="spin"></div><b id="busyT">Memproses…</b><div class="bar"><i id="busyB"></i></div><small id="busyS"></small></div></div>
+<div id="toast" hidden></div>
+<div id="dropveil" hidden><div>Lepaskan file di sini</div></div>
+<input type="file" id="fileInput" accept="application/pdf,.pdf,image/*" multiple hidden>
+<script type="module" src="js/app.js?v=2026110401"></script>
+</body>
+</html>

@@ -284,15 +284,24 @@ function projectData() {
     assets: [...usedA],
   };
 }
+let savePending = false;
+async function saveProject() {
+  clearTimeout(saveT); savePending = false;
+  if (!doc) return;
+  try { await DB.put('projects', projectData()); localStorage.setItem('pdf.last', doc.id); setSaved('Tersimpan'); } catch (e) { setSaved('Gagal menyimpan'); }
+}
 function autosave() {
   if (!doc) return;
   clearTimeout(saveT);
   setSaved('Menyimpan…');
-  saveT = setTimeout(async () => {
-    if (!doc) return;
-    try { await DB.put('projects', projectData()); localStorage.setItem('pdf.last', doc.id); setSaved('Tersimpan'); } catch (e) { setSaved('Gagal menyimpan'); }
-  }, 700);
+  savePending = true;
+  saveT = setTimeout(saveProject, 700);
 }
+// a waiting autosave is written right away when the page is hidden or closed (nothing is written otherwise)
+const flushSave = () => { if (savePending) saveProject(); };
+addEventListener('pagehide', flushSave);
+addEventListener('beforeunload', flushSave);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 function setSaved(t) { const s = $('#saved'); if (s) s.textContent = t; }
 async function restoreProject(pj) {
   for (const sm of pj.srcs || []) {

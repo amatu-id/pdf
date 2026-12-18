@@ -1,4 +1,4 @@
-// sign.js — hapus latar otomatis untuk foto tanda tangan/stempel + perekam goresan tanda tangan.
+// sign.js — hapus latar otomatis untuk foto tanda tangan/stempel (goresan tangan ada di ink.js).
 const clamp = (v, a = 0, b = 255) => (v < a ? a : v > b ? b : v);
 
 function otsu(hist, n) {
@@ -165,54 +165,4 @@ export function trimCanvas(src, pad = 6) {
   const c = document.createElement('canvas'); c.width = x1 - x0 + 1; c.height = y1 - y0 + 1;
   c.getContext('2d').drawImage(src, -x0, -y0);
   return c;
-}
-
-// Goresan alami: lebar mengikuti kecepatan (atau tekanan stylus), dihaluskan kurva.
-export class Pad {
-  constructor(canvas, onChange) {
-    this.c = canvas; this.x = canvas.getContext('2d'); this.color = '#111827'; this.size = 3; this.strokes = []; this.onChange = onChange || (() => { });
-    canvas.style.touchAction = 'none';
-    canvas.addEventListener('pointerdown', e => this.down(e));
-    canvas.addEventListener('pointermove', e => this.move(e));
-    canvas.addEventListener('pointerup', e => this.up(e));
-    canvas.addEventListener('pointercancel', e => this.up(e));
-  }
-  resize() {
-    const r = this.c.getBoundingClientRect(), k = Math.max(2, devicePixelRatio || 1);
-    this.k = k; this.c.width = Math.round(r.width * k); this.c.height = Math.round(r.height * k);
-    this.redraw();
-  }
-  pos(e) { const r = this.c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: e.timeStamp, p: e.pointerType === 'pen' ? e.pressure : 0 }; }
-  down(e) { e.preventDefault(); this.c.setPointerCapture(e.pointerId); const p = this.pos(e); p.w = this.size; this.cur = { color: this.color, pts: [p] }; this.strokes.push(this.cur); this.dot(p); }
-  move(e) {
-    if (!this.cur) return;
-    const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    for (const ev of (list.length ? list : [e])) {
-      const p = this.pos(ev), a = this.cur.pts[this.cur.pts.length - 1], dist = Math.hypot(p.x - a.x, p.y - a.y);
-      if (dist < 1) continue;
-      const v = dist / Math.max(1, p.t - a.t), target = p.p ? this.size * (.4 + p.p * 1.2) : this.size * clamp(1.5 - v * .55, .45, 1.5);
-      p.w = a.w + (target - a.w) * .35;
-      this.cur.pts.push(p); this.seg(this.cur, this.cur.pts.length - 1);
-    }
-  }
-  up() { if (this.cur) { this.cur = null; this.onChange(); } }
-  dot(p) { const x = this.x, k = this.k || 2; x.fillStyle = this.color; x.beginPath(); x.arc(p.x * k, p.y * k, p.w * k / 2, 0, 7); x.fill(); }
-  seg(s, i) {
-    const x = this.x, k = this.k || 2, P = s.pts, a = P[Math.max(0, i - 2)], b = P[i - 1], c = P[i];
-    const m1 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, m2 = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
-    x.strokeStyle = s.color; x.lineCap = 'round'; x.lineJoin = 'round'; x.lineWidth = (b.w + c.w) / 2 * k;
-    x.beginPath(); x.moveTo(m1.x * k, m1.y * k); x.quadraticCurveTo(b.x * k, b.y * k, m2.x * k, m2.y * k); x.stroke();
-  }
-  redraw() {
-    this.x.clearRect(0, 0, this.c.width, this.c.height);
-    for (const s of this.strokes) {
-      const keep = this.color; this.color = s.color; this.dot(s.pts[0]); this.color = keep;
-      for (let i = 1; i < s.pts.length; i++) this.seg(s, i);
-    }
-  }
-  undo() { this.strokes.pop(); this.redraw(); this.onChange(); }
-  clear() { this.strokes = []; this.redraw(); this.onChange(); }
-  recolor(c) { this.color = c; for (const s of this.strokes) s.color = c; this.redraw(); this.onChange(); }
-  get empty() { return !this.strokes.length; }
-  output() { return trimCanvas(this.c, 8); }
 }

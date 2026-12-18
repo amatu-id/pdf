@@ -1,6 +1,7 @@
 // engine.js — sumber PDF (pdf.js untuk tampil, pdf-lib untuk tulis), model dokumen, dan pembuatan file hasil.
 import * as pdfjs from './lib/pdf.min.mjs';
 import * as PL from './lib/pdf-lib.esm.min.js';
+import { vecPath } from './ink.js?v=2026121801';
 export { pdfjs, PL };
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.mjs', import.meta.url).href;
@@ -95,18 +96,58 @@ export async function blankPdf(w = 595.28, h = 841.89) {
 }
 
 /* ---------- font ---------- */
+// pl = font bawaan PDF; files = [biasa, tebal, miring, tebal miring] di js/lib/fonts (ditanam ke PDF, sama persis dengan tampilan)
 export const FONTS = {
-  helv: { label: 'Helvetica', css: 'Arial, "Liberation Sans", Helvetica, sans-serif', base: .9465, pl: ['Helvetica', 'HelveticaBold', 'HelveticaOblique', 'HelveticaBoldOblique'] },
-  times: { label: 'Times', css: '"Times New Roman", "Liberation Serif", Times, serif', base: .9375, pl: ['TimesRoman', 'TimesRomanBold', 'TimesRomanItalic', 'TimesRomanBoldItalic'] },
-  cour: { label: 'Courier', css: '"Courier New", "Liberation Mono", Courier, monospace', base: .8665, pl: ['Courier', 'CourierBold', 'CourierOblique', 'CourierBoldOblique'] },
+  helv: { label: 'Arial / Helvetica', css: 'Arial, "Liberation Sans", Helvetica, sans-serif', base: .9465, pl: ['Helvetica', 'HelveticaBold', 'HelveticaOblique', 'HelveticaBoldOblique'] },
+  times: { label: 'Times New Roman', css: '"Times New Roman", "Liberation Serif", Times, serif', base: .9375, pl: ['TimesRoman', 'TimesRomanBold', 'TimesRomanItalic', 'TimesRomanBoldItalic'] },
+  cour: { label: 'Courier New', css: '"Courier New", "Liberation Mono", Courier, monospace', base: .8665, pl: ['Courier', 'CourierBold', 'CourierOblique', 'CourierBoldOblique'] },
+  carlito: { label: 'Calibri (Carlito)', css: '"AP Carlito", Calibri, sans-serif', files: ['Carlito-400', 'Carlito-700', 'Carlito-400i', 'Carlito-700i'] },
+  garamond: { label: 'Garamond', css: '"AP Garamond", Garamond, serif', files: ['EBGaramond-400', 'EBGaramond-600', 'EBGaramond-400i'] },
+  inter: { label: 'Inter', css: '"AP Inter", Inter, sans-serif', files: ['Inter-400', 'Inter-700', 'Inter-400i'] },
+  lato: { label: 'Lato', css: '"AP Lato", Lato, sans-serif', files: ['Lato-400', 'Lato-700', 'Lato-400i'] },
+  plex: { label: 'IBM Plex Sans', css: '"AP Plex", sans-serif', files: ['IBMPlexSans-400', 'IBMPlexSans-700', 'IBMPlexSans-400i'] },
+  playfair: { label: 'Playfair Display', css: '"AP Playfair", serif', files: ['PlayfairDisplay-500', 'PlayfairDisplay-700'] },
+  sserif: { label: 'Source Serif', css: '"AP Source Serif", serif', files: ['SourceSerif4-400', 'SourceSerif4-700', 'SourceSerif4-400i'] },
 };
-const fontKey = o => FONTS[o.font || 'helv'].pl[(o.bold ? 1 : 0) + (o.italic ? 2 : 0)];
+// @font-face untuk tampilan: berkas yang sama dengan yang ditanam ke PDF
+{
+  const st = document.createElement('style'), face = (n, fl, w, i) => `@font-face{font-family:${n};src:url("${LIB}fonts/${fl}.woff") format("woff");font-weight:${w};font-style:${i};font-display:swap}`;
+  st.textContent = Object.values(FONTS).filter(x => x.files).map(x => { const n = x.css.split(',')[0], [r, b, i, bi] = x.files; return face(n, r, 400, 'normal') + face(n, b, 700, 'normal') + (i ? face(n, i, 400, 'italic') : '') + (bi ? face(n, bi, 700, 'italic') : ''); }).join('');
+  document.head.append(st);
+}
+const fontOf = o => FONTS[o.font] || FONTS.helv;
+const fontKey = o => {
+  const x = fontOf(o), i = (o.bold ? 1 : 0) + (o.italic ? 2 : 0);
+  return x.pl ? x.pl[i] : 'f:' + (x.files[i] || (o.italic && x.files[2]) || x.files[o.bold ? 1 : 0]);
+};
+let fkit = null;
+async function embedFile(out, name) {
+  if (!fkit) fkit = import('./lib/fontkit.umd.min.js').then(() => self.fontkit).catch(e => { fkit = null; throw e; });
+  out.registerFontkit(await fkit);
+  const r = await fetch(LIB + 'fonts/' + name + '.woff');
+  if (!r.ok) throw new Error('Font tidak bisa dimuat, periksa koneksi lalu coba lagi');
+  const fnt = await out.embedFont(await r.arrayBuffer(), { subset: true, customName: name }), has = new Set(fnt.getCharacterSet());
+  fnt._has = t => [...t].every(c => has.has(c.codePointAt(0)));
+  return fnt;
+}
+// bisa ditulis sebagai teks dengan font ini?
+const canEncode = (font, t) => { if (font._has) return font._has(t); try { font.encodeText(t); return true; } catch (e) { return false; } };
 const hex = c => {
   const m = /^#?([0-9a-f]{6})$/i.exec(c || '') || [0, '000000'];
   const n = parseInt(m[1], 16);
   return PL.rgb((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255);
 };
-const cssFont = o => `${o.italic ? 'italic ' : ''}${o.bold ? '700 ' : ''}${o.size}px ${FONTS[o.font || 'helv'].css}`;
+const cssFont = o => `${o.italic ? 'italic ' : ''}${o.bold ? '700 ' : ''}${o.size}px ${fontOf(o).css}`;
+export { cssFont };
+export const loadFont = o => document.fonts.load(cssFont(o), o.text || 'A').catch(() => { });
+// jarak garis dasar dari atas baris (tinggi baris 1,2)
+export function fontBase(o) {
+  const x = fontOf(o);
+  if (x.base) return x.base;
+  mctx.font = cssFont({ ...o, size: 100 });
+  const m = mctx.measureText('A'), a = m.fontBoundingBoxAscent / 100, d = m.fontBoundingBoxDescent / 100;
+  return (1.2 - a - d) / 2 + a;
+}
 
 // baris teks dibungkus menurut lebar kotak (bila kotak berlebar tetap)
 export function wrapLines(text, width, measure) {
@@ -260,12 +301,66 @@ function addOutline(out, items) {
 function textPng(o, lines, W, H) {
   const k = 4, c = document.createElement('canvas'); c.width = Math.ceil(W * k); c.height = Math.ceil(H * k);
   const x = c.getContext('2d'); x.scale(k, k); x.font = cssFont(o); x.fillStyle = o.color || '#000'; x.textBaseline = 'alphabetic';
-  const b = FONTS[o.font || 'helv'].base * o.size, lh = o.size * 1.2;
+  const b = fontBase(o) * o.size, lh = o.size * 1.2;
   lines.forEach((l, i) => {
     const w = x.measureText(l).width, tx = o.align === 'center' ? (W - w) / 2 : o.align === 'right' ? W - w : 0;
     x.fillText(l, tx, b + i * lh);
   });
   return canvasBlob(c, 'image/png');
+}
+
+/* ---------- kotak teks melayang ---------- */
+export const boxPad = o => [o.pad == null ? 4 : o.pad, Math.round((o.pad == null ? 4 : o.pad) * 1.6)];
+export function boxStyles(o) {
+  const [pv, ph] = boxPad(o);
+  return {
+    outer: `width:${o.w}px;min-height:${o.hmin || 0}px;background:${o.fill || 'transparent'};border:${o.sw ? `${o.sw}px solid ${o.stroke || '#000000'}` : '0'};`,
+    inner: `padding:${pv}px ${ph}px;font:${cssFont(o).replace(/px /, 'px/1.2 ')};color:${o.color};text-align:${o.align || 'left'};${o.underline ? 'text-decoration:underline;' : ''}`,
+  };
+}
+// Letak tiap baris dibaca langsung dari tata letak browser, jadi hasil PDF sama dengan yang terlihat.
+function boxLines(o) {
+  const s = boxStyles(o), b = document.createElement('div'); b.className = 'obj tbox'; b.style.cssText = `position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;${s.outer}`;
+  const t = document.createElement('div'); t.className = 'tbi'; t.style.cssText = s.inner; t.textContent = o.text;
+  b.append(t); document.body.append(b);
+  const R = b.getBoundingClientRect(), node = t.firstChild, txt = o.text, out = [], rg = document.createRange();
+  let cur = null;
+  for (let i = 0; node && i < txt.length;) {
+    const n = txt.codePointAt(i) > 0xffff ? 2 : 1, ch = txt.substr(i, n);
+    if (ch === '\n') { cur = null; i += n; continue; }
+    rg.setStart(node, i); rg.setEnd(node, i + n); i += n;
+    const r = rg.getClientRects()[0]; if (!r) continue;
+    if (!cur || Math.abs(r.top - cur.top) > o.size * .4) { if (!ch.trim() && cur) continue; cur = { top: r.top, x: r.left - R.left, r: r.right, h: r.height, text: '' }; out.push(cur); }
+    cur.text += ch; if (ch.trim()) cur.r = r.right;
+  }
+  // garis dasar di dalam kotak huruf
+  const p = document.createElement('div'); p.style.cssText = `position:fixed;left:0;top:0;visibility:hidden;white-space:nowrap;font:${cssFont({ ...o, size: 100 })};line-height:normal`;
+  p.innerHTML = '<span>Hg</span><span style="display:inline-block;width:0;height:0"></span>'; document.body.append(p);
+  const asc = (p.children[1].getBoundingClientRect().bottom - p.children[0].getBoundingClientRect().top) / 100; p.remove();
+  const res = out.map(l => ({ text: l.text.replace(/\s+$/, ''), x: l.x, w: l.r - R.left - l.x, y: l.top - R.top + asc * o.size })).filter(l => l.text);
+  b.remove();
+  return res;
+}
+async function drawBox(out, plp, o, L, T, op, cache) {
+  const w = o.w, h = o.h, sw = o.sw || 0;
+  if (o.fill || sw) plp.drawRectangle({ x: L + sw / 2, y: T - h + sw / 2, width: w - sw, height: h - sw, color: o.fill ? hex(o.fill) : undefined, borderColor: sw ? hex(o.stroke) : undefined, borderWidth: sw, opacity: op, borderOpacity: op });
+  if (!(o.text || '').trim()) return;
+  await loadFont(o);
+  const font = await cache.font(fontKey(o)), lines = boxLines(o);
+  if (lines.every(l => canEncode(font, l.text))) {
+    for (const l of lines) {
+      const tw = font.widthOfTextAtSize(l.text, o.size), tx = L + l.x + (o.align === 'center' ? (l.w - tw) / 2 : o.align === 'right' ? l.w - tw : 0);
+      plp.drawText(l.text, { x: tx, y: T - l.y, size: o.size, font, color: hex(o.color), opacity: op });
+      if (o.underline) plp.drawRectangle({ x: tx, y: T - l.y - o.size * .155, width: tw, height: o.size * .055, color: hex(o.color), opacity: op });
+    }
+    return;
+  }
+  // huruf di luar font (mis. Mandarin/emoji): ditulis sebagai gambar tajam
+  const k = 4, c = document.createElement('canvas'); c.width = Math.ceil(w * k); c.height = Math.ceil(h * k);
+  const x = c.getContext('2d'); x.scale(k, k); x.font = cssFont(o); x.fillStyle = o.color || '#000';
+  for (const l of lines) { x.fillText(l.text, l.x, l.y); if (o.underline) x.fillRect(l.x, l.y + o.size * .1, l.w, o.size * .055); }
+  const im = await out.embedPng(new Uint8Array(await (await canvasBlob(c, 'image/png')).arrayBuffer()));
+  plp.drawImage(im, { x: L, y: T - h, width: w, height: h, opacity: op });
 }
 
 async function drawObject(out, plp, o, H, cache) {
@@ -279,10 +374,10 @@ async function drawObject(out, plp, o, H, cache) {
     case 'text': {
       const f = cache.font(fontKey(o)), font = await f;
       const fixedW = o.fixed ? w : 0, lines = wrapLines(o.text || '', fixedW, s => { try { return font.widthOfTextAtSize(s, o.size); } catch (e) { return s.length * o.size * .5; } });
-      let ok = true;
-      try { lines.forEach(l => font.encodeText(l)); } catch (e) { ok = false; }
+      await loadFont(o);
+      const ok = lines.every(l => canEncode(font, l));
       if (ok) {
-        const lh = o.size * 1.2, base = FONTS[o.font || 'helv'].base * o.size;
+        const lh = o.size * 1.2, base = fontBase(o) * o.size;
         lines.forEach((l, i) => {
           if (!l) return;
           const tw = font.widthOfTextAtSize(l, o.size), tx = o.align === 'center' ? L + (w - tw) / 2 : o.align === 'right' ? L + w - tw : L;
@@ -295,7 +390,14 @@ async function drawObject(out, plp, o, H, cache) {
       }
       break;
     }
+    case 'tbox': await drawBox(out, plp, o, L, T, op, cache); break;
     case 'image': {
+      const A = assets.get(o.asset);
+      if (A && A.vec) {   // tanda tangan vektor: tetap garis, tajam di ukuran cetak berapa pun
+        const g = vecPath(A.vec, o.thick || 1);
+        plp.drawSvgPath(g.d, { x: L, y: T, scale: w / g.w, color: hex(o.color || '#111827'), opacity: op });
+        break;
+      }
       const im = await cache.image(o.asset);
       if (im) plp.drawImage(im, { x: L, y: T - h, width: w, height: h, opacity: op });
       break;
@@ -370,8 +472,8 @@ async function drawWatermark(out, plp, wm, W, H, cache) {
   const o = { font: wm.font || 'helv', bold: wm.bold, italic: wm.italic, size: wm.size || 60, color: wm.color || '#888888' };
   const font = await cache.font(fontKey(o)), text = (wm.text || '').replace(/\s*\n\s*/g, ' ');
   if (!text) return;
-  let ok = true;
-  try { font.encodeText(text); } catch (e) { ok = false; }
+  const ok = canEncode(font, text);
+  if (!ok) await loadFont({ ...o, text });
   const tw = ok ? font.widthOfTextAtSize(text, o.size) : measureCss(text, o), th = o.size;
   const png = ok ? null : await cache.textImage(text, o, tw, th * 1.2);
   for (const [x, y] of wmPlaces(wm, W, H, tw, th)) {
@@ -411,7 +513,7 @@ export function replaceWithImage(out, plp, im, W, H) {
 function drawCache(out) {
   const fonts = {}, images = {}, texts = {};
   return {
-    font: k => fonts[k] || (fonts[k] = out.embedFont(PL.StandardFonts[k])),
+    font: k => fonts[k] || (fonts[k] = k.startsWith('f:') ? embedFile(out, k.slice(2)) : out.embedFont(PL.StandardFonts[k])),
     image: id => images[id] || (images[id] = (async () => {
       const a = assets.get(id);
       if (!a) return null;

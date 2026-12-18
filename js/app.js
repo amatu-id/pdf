@@ -1,8 +1,9 @@
 // app.js — antarmuka Amatu PDF: beranda & riwayat, penampil + editor, susun halaman, gabung, tanda tangan, watermark, kompres, resolusi.
-import { pdfjs, PL, sources, assets, addSource, sourcePages, dims, renderTo, imageToPdf, blankPdf, buildPdf, uid, tick, fmtSize, FONTS, MARKS, penPath, wmPlaces, wmApplies, measureCss, isCovering, rangeList, openPdfjs } from './engine.js?v=2026110401';
-import * as DB from './store.js?v=2026110401';
-import { analyze, compress, enhance, LEVELS, probeGpu } from './optimize.js?v=2026110401';
-import { removeBackground, fileToCanvas, trimCanvas, Pad } from './sign.js?v=2026110401';
+import { pdfjs, PL, sources, assets, addSource, sourcePages, dims, renderTo, imageToPdf, blankPdf, buildPdf, uid, tick, fmtSize, FONTS, MARKS, penPath, wmPlaces, wmApplies, measureCss, isCovering, rangeList, openPdfjs, boxStyles, loadFont } from './engine.js?v=2026121801';
+import * as DB from './store.js?v=2026121801';
+import { analyze, compress, enhance, LEVELS, probeGpu } from './optimize.js?v=2026121801';
+import { removeBackground, fileToCanvas, trimCanvas } from './sign.js?v=2026121801';
+import { Pad, vecPath, vecCanvas, RasterInk } from './ink.js?v=2026121801';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]));
@@ -40,6 +41,7 @@ const ICONS = {
   find: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.900l1.4 1.400m11.4 11.4 1.4 1.400M2 12h2m16 0h2M4.9 19.100l1.4-1.400M17.7 6.300l1.4-1.4"/>',
   moon: '<path d="M21 12.800A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.800z"/>', grip: '<path d="M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01" stroke-width="2.6"/>',
   ok: '<path d="M20 6 9 17l-5-5"/>', share: '<path d="M12 15V3m0 0L8 7m4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>', open: '<path d="M4 20V6a2 2 0 0 1 2-2h4l2 3h6a2 2 0 0 1 2 2v2M4 20l3-8h15l-3 8z"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.500 8h1M5.500 11h1M5.500 14h1"/>', chev: '<path d="m6 9 6 6 6-6"/>', underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>', tbox: '<rect x="3" y="5" width="18" height="14" rx="1" stroke-dasharray="3 2.500"/><path d="M8.500 9.500h7M12 9.500V15"/>', copy: '<rect x="9" y="9" width="11" height="12" rx="2"/><path d="M5 15H4V4a1 1 0 0 1 1-1h9v2"/>',
   scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.900M14.5 14.5 20 20M8.1 8.1 12 12"/>', swap: '<path d="M7 4v16m0 0-4-4m4 4 4-4M17 20V4m0 0-4 4m4-4 4 4"/>', front: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 4H5a1 1 0 0 0-1 1v11"/>', back: '<rect x="3" y="3" width="13" height="13" rx="2" opacity=".45"/><path d="M20 8v11a1 1 0 0 1-1 1H8"/>', copies: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="9" rx="1"/><rect x="8.5" y="13" width="7" height="8" rx="1"/>',
 };
 const ic = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -85,6 +87,20 @@ function popMenu(x, y, items) {
   addEventListener('pointerdown', out, true);
   m.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (b) { close(); items[+b.dataset.i].run(); } });
 }
+// jendela kecil mengambang; box = kotak layar yang tidak boleh tertutup (jendela diletakkan di bawah/atasnya)
+let popEl = null;
+function closePop() { if (popEl) { popEl.remove(); popEl = null; removeEventListener('pointerdown', popOut, true); } }
+function popOut(e) { if (popEl && !popEl.contains(e.target)) closePop(); }
+function popPanel(box, html, cls = '') {
+  closePop();
+  const m = popEl = document.createElement('div'); m.className = 'pop ' + cls; m.innerHTML = html;
+  document.body.append(m);
+  const w = m.offsetWidth, h = m.offsetHeight, below = box.bottom + 10;
+  m.style.left = clamp(box.left, 8, Math.max(8, innerWidth - w - 8)) + 'px';
+  m.style.top = (below + h < innerHeight - 8 ? below : box.top - h - 10 > 8 ? box.top - h - 10 : Math.max(8, innerHeight - h - 8)) + 'px';
+  setTimeout(() => { if (popEl === m) addEventListener('pointerdown', popOut, true); });
+  return m;
+}
 function pickFiles(accept = 'application/pdf,.pdf,image/*', multiple = true, capture) {
   return new Promise(res => {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = accept; inp.multiple = multiple; if (capture) inp.capture = capture;
@@ -119,7 +135,7 @@ let undoStack = [], redoStack = [], curSnap = '';
 let thumbCache = new Map(), curPage = 0;
 let merge = { items: [], bookmarks: true };
 let lastResult = null;   // hasil kompres/resolusi di panel
-const defaults = { text: { font: 'helv', size: 14, color: '#111827', bold: false, italic: false, align: 'left' }, shape: { stroke: '#d92d20', fill: '', sw: 2 }, pen: { stroke: '#1d4ed8', sw: 2.5 }, hl: { fill: '#fde047' } };
+const defaults = { text: { font: 'helv', size: 14, color: '#111827', bold: false, italic: false, underline: false, align: 'left' }, shape: { stroke: '#d92d20', fill: '', sw: 2 }, pen: { stroke: '#1d4ed8', sw: 2.5 }, hl: { fill: '#fde047' } };
 
 /* ---------- file sumber ---------- */
 async function registerFile(file, name) {
@@ -276,7 +292,7 @@ async function openHistory(r) {
 let saveT = 0;
 function projectData() {
   const usedSrc = new Set(doc.pages.map(p => p.src)), usedA = new Set();
-  doc.pages.forEach(p => p.objs.forEach(o => { if (o.asset) usedA.add(o.asset); }));
+  doc.pages.forEach(p => p.objs.forEach(o => { if (o.asset) usedA.add(o.asset); if (o.base) usedA.add(o.base); }));
   if (doc.wm && doc.wm.asset) usedA.add(doc.wm.asset);
   return {
     id: doc.id, name: doc.name, at: Date.now(), pages: doc.pages, wm: doc.wm,
@@ -288,7 +304,17 @@ let savePending = false;
 async function saveProject() {
   clearTimeout(saveT); savePending = false;
   if (!doc) return;
-  try { await DB.put('projects', projectData()); localStorage.setItem('pdf.last', doc.id); setSaved('Tersimpan'); } catch (e) { setSaved('Gagal menyimpan'); }
+  try { const pj = projectData(); await saveStyled(pj); await DB.put('projects', pj); localStorage.setItem('pdf.last', doc.id); setSaved('Tersimpan'); } catch (e) { setSaved('Gagal menyimpan'); }
+}
+// Tanda tangan gambar yang diubah tebal/warnanya = berkas turunan; hanya yang sedang dipakai yang disimpan.
+const styledSaved = new Set();
+async function saveStyled(pj) {
+  const used = new Set(pj.assets);
+  for (const id of used) { const a = assets.get(id); if (a && a.dirty) { await DB.putFile('a:' + id, a.blob); a.dirty = false; styledSaved.add(id); } }
+  const old = [...styledSaved].filter(id => !used.has(id) && id.includes('~' + pj.id + '~'));
+  if (!old.length) return;
+  const others = new Set((await DB.getAll('projects')).filter(q => q.id !== pj.id).flatMap(q => q.assets || []));
+  for (const id of old) { styledSaved.delete(id); if (others.has(id)) continue; const a = assets.get(id); if (a) a.dirty = true; await DB.delFile('a:' + id).catch(() => { }); }
 }
 function autosave() {
   if (!doc) return;
@@ -321,6 +347,11 @@ async function loadAsset(id) {
   return registerAsset(id, b);
 }
 async function registerAsset(id, blob) {
+  if (blob.type === 'application/json' || (blob.size > 2 && await blob.slice(0, 1).text() === '{')) {   // tanda tangan vektor
+    const a = { id, blob, vec: JSON.parse(await blob.text()) }, g = vecPath(a.vec);
+    a.w = g.w; a.h = g.h; assets.set(id, a);
+    return a;
+  }
   const bmp = await createImageBitmap(blob), a = { id, blob, url: URL.createObjectURL(blob), w: bmp.width, h: bmp.height };
   bmp.close && bmp.close();
   assets.set(id, a);
@@ -330,7 +361,7 @@ async function newAsset(blob, id) {
   id = id || uid();
   if (assets.has(id)) return assets.get(id);
   // simpan sebagai JPEG/PNG (PDF hanya menerima dua format ini)
-  if (!/png|jpe?g/.test(blob.type)) {
+  if (!/png|jpe?g|json/.test(blob.type)) {
     const c = await fileToCanvas(blob, 3000);
     blob = await new Promise(r => c.toBlob(r, 'image/png'));
   }
@@ -354,27 +385,33 @@ function commit() {
 }
 function restoreSnap(s) {
   const o = JSON.parse(s); doc.pages = o.pages; doc.wm = o.wm; doc.name = o.name; curSnap = s; sel = null; lastResult = null;
-  renderAll(); autosave();
+  const sc = $('#scroll'); keepScroll = sc ? sc.scrollTop : null;
+  renderAll(); keepScroll = null; autosave();
 }
-function undo() { commitText(); if (!undoStack.length) return; redoStack.push(curSnap); restoreSnap(undoStack.pop()); }
+function undo() { commitText(); closePop(); if (!undoStack.length) return; redoStack.push(curSnap); restoreSnap(undoStack.pop()); }
 function redo() { if (!redoStack.length) return; undoStack.push(curSnap); restoreSnap(redoStack.pop()); }
 
 /* ---------- buka file ---------- */
 async function openFiles(files, intent) {
   files = files.filter(f => isPdf(f) || isImg(f));
   if (!files.length) return toast('Pilih file PDF atau gambar');
-  if (intent === 'merge' || (files.length > 1 && !intent)) { await addToMerge(files); show('merge'); return; }
-  busy('Membuka “' + files[0].name + '”');
+  if (intent === 'merge') { await addToMerge(files); show('merge'); return; }
+  busy(files.length > 1 ? 'Membuka ' + files.length + ' file' : 'Membuka “' + files[0].name + '”');
   try {
-    const list = [];
-    for (let i = 0; i < files.length; i++) { busyP(i / files.length, files[i].name); list.push(await fileToSource(files[i])); }
+    const list = [], failed = [];
+    for (let i = 0; i < files.length; i++) {
+      busyP(i / files.length, files[i].name);
+      try { list.push(await fileToSource(files[i])); } catch (e) { if (files.length === 1) throw e; failed.push(files[i].name); }
+    }
+    if (!list.length) throw new Error('Tidak ada file yang bisa dibuka');
     const pages = [];
     for (const s of list) pages.push(...await sourcePages(s));
-    const d = newDoc(files[0].name, pages);
+    const many = list.length > 1, name = many ? list.length + ' file - ' + baseName(list[0].name) : list[0].name, d = newDoc(name, pages);
     let thumb = ''; try { thumb = await miniThumb(pages[0]); } catch (e) { }
-    await addHistory({ op: 'open', name: pdfName(files[0].name), docId: d.id, fileId: list[0].id, size: files.reduce((n, f) => n + f.size, 0), pages: pages.length, thumb, note: list.length > 1 ? list.length + ' file' : 'Asli' });
+    await addHistory({ op: 'open', name: pdfName(name), docId: d.id, fileId: many ? null : list[0].id, size: list.reduce((n, s) => n + s.size, 0), pages: pages.length, thumb, note: many ? list.length + ' file' : 'Asli' });
     setDoc(d); autosave();
     done(); show(intent || 'edit');
+    if (failed.length) toast('Tidak bisa dibaca: ' + failed.join(', '), 6000);
   } catch (e) { done(); if (e.message !== 'Dibatalkan') toast(e.message || 'Gagal membuka file'); }
 }
 window.addEventListener('dragover', e => { if ([...(e.dataTransfer && e.dataTransfer.types || [])].includes('Files')) { e.preventDefault(); $('#dropveil').hidden = false; } });
@@ -388,8 +425,9 @@ function handleIncoming(files, e) {
   const wsOpen = !$('#ws').hidden;
   if (wsOpen && view === 'merge') return addToMerge(files);
   if (wsOpen && doc && view === 'pages') return insertFiles(files, doc.pages.length);
-  if (wsOpen && doc && ['edit', 'sign', 'wm'].includes(view) && files.every(isImg)) return addImageObject(files[0], e);
-  if (wsOpen && doc && files.some(isPdf)) return insertFiles(files, doc.pages.length);
+  const onPanel = e && e.target && e.target.closest && e.target.closest('#thumbs');
+  if (wsOpen && doc && !onPanel && ['edit', 'sign', 'wm'].includes(view) && files.every(isImg)) return files.reduce((q, f, i) => q.then(() => addImageObject(f, e && { clientX: e.clientX + i * 18, clientY: e.clientY + i * 18 })), Promise.resolve());
+  if (wsOpen && doc) return insertFiles(files, doc.pages.length);
   openFiles(files);
 }
 window.addEventListener('paste', e => {
@@ -422,7 +460,7 @@ async function renderHome() {
   home.innerHTML = `<div class="h-wrap">
     <div class="h-head"><div class="logo">${ic('file')}</div><div class="brand"><b>Amatu PDF</b><small>Semua diproses di perangkat Anda</small></div><div class="sp"></div>
       <button class="ib h-theme" title="Ganti tema"></button></div>
-    <div class="drop" id="drop"><h1>Letakkan file PDF di sini</h1><p>Bisa banyak file sekaligus untuk digabung. Foto dan gambar juga diterima.</p><button class="btn primary">${ic('up')}Pilih file</button></div>
+    <div class="drop" id="drop"><h1>Letakkan file PDF di sini</h1><p>Bisa banyak file sekaligus. Semua langsung tampil, dengan daftar file dan halaman di panel kiri.</p><button class="btn primary">${ic('up')}Pilih file</button></div>
     ${resume}
     <div class="sec"><h2>Alat</h2></div>
     <div class="tools">${TOOLS.map(t => `<button class="tool" data-t="${t[0]}"><i>${ic(t[1])}</i><div><b>${t[2]}</b><span>${t[3]}</span></div></button>`).join('')}</div>
@@ -476,7 +514,7 @@ function renderTop() {
     <button class="ib" id="tRedo" title="Ulangi (Ctrl+Y)" ${redoStack.length ? '' : 'disabled'}>${ic('redo')}</button>
     ${showZoom ? `<div class="zoom"><button class="ib" id="zOut" title="Perkecil">${ic('minus')}</button><button class="val" id="zVal" title="Pas lebar">${Math.round(zoom * 100)}%</button><button class="ib" id="zIn" title="Perbesar">${ic('plus')}</button></div><button class="ib" id="tFind" title="Cari (Ctrl+F)">${ic('find')}</button>` : ''}
     <button class="ib" id="tTheme" title="Ganti tema">${ic(dark ? 'sun' : 'moon')}</button>
-    <button class="btn primary" id="tSave">${ic('down')}<span id="docHide">Unduh PDF</span></button>`
+    <button class="btn primary" id="tSave">${ic('share')}<span id="docHide">Ekspor</span></button>`
     : `<b style="margin-left:4px">Amatu PDF</b><div class="sp"></div><button class="ib" id="tTheme" title="Ganti tema">${ic(dark ? 'sun' : 'moon')}</button>`}`;
   $('#tHome').onclick = goHome;
   $('#tTheme').onclick = toggleTheme;
@@ -514,10 +552,11 @@ function mountHist(c) {
 }
 
 /* ---------- penampil ---------- */
+let keepScroll = null;   // urungkan/ulangi: posisi gulir dipertahankan
 let io = null, pgEls = new Map(), renderSeq = 0, zoomT = 0;
-function cleanupViewer() { if (io) io.disconnect(); io = null; pgEls = new Map(); closeFind(); }
-function mountViewer(c, withThumbs = !isPhone()) {
-  c.insertAdjacentHTML('beforeend', `<div class="vw" id="vw">${withThumbs ? '<div class="thumbs" id="thumbs"></div>' : ''}<div id="scroll"><div id="pagesWrap"></div></div></div>`);
+function cleanupViewer() { cancelPlace(); closePop(); if (io) io.disconnect(); io = null; pgEls = new Map(); closeFind(); }
+function mountViewer(c, withThumbs = true) {
+  c.insertAdjacentHTML('beforeend', `<div class="vw" id="vw">${withThumbs ? `<aside class="side" id="side" ${panelOpen() ? '' : 'hidden'}><div class="side-h"><div id="sideNow"></div><button class="ib" id="sideX" title="Sembunyikan panel">${ic('x')}</button></div><div class="thumbs" id="thumbs"></div><button class="side-add" id="sideAdd">${ic('plus')}Tambah file</button></aside><button class="sidebtn" id="sideBtn" title="Tampilkan panel file dan halaman" ${panelOpen() ? 'hidden' : ''}>${ic('panel')}<span></span></button>` : ''}<div id="scroll"><div id="pagesWrap"></div></div></div>`);
   const wrap = $('#pagesWrap'), scroll = $('#scroll');
   io = new IntersectionObserver(es => {
     for (const e of es) {
@@ -538,9 +577,15 @@ function mountViewer(c, withThumbs = !isPhone()) {
   layoutPages();
   doc.pages.forEach(p => drawOverlay(p));
   bindViewer(scroll);
-  if (withThumbs) renderThumbs();
+  if (withThumbs) {
+    renderThumbs();
+    $('#sideX').onclick = () => setPanel(false); $('#sideBtn').onclick = () => setPanel(true);
+    $('#sideAdd').onclick = async () => { const fs = await pickFiles(); if (fs.length) insertFiles(fs, doc.pages.length); };
+  }
   scroll.addEventListener('scroll', onScroll, { passive: true });
-  if (curPage) requestAnimationFrame(() => gotoPage(curPage, true));
+  if (withThumbs) renderProps();   // bilah selalu tampil, halaman tidak bergeser saat objek dipilih
+  if (keepScroll != null) { scroll.scrollTop = keepScroll; keepScroll = null; }
+  else if (curPage) requestAnimationFrame(() => gotoPage(curPage, true));
   renderTop();
 }
 function computeFit() {
@@ -630,30 +675,66 @@ function gotoPage(i, instant) {
   s.scrollTo({ top: el.offsetTop - 12, behavior: instant ? 'auto' : 'smooth' });
   markThumb();
 }
+// Panel kiri: file → halaman. Grup = halaman berurutan yang berasal dari file yang sama.
+let panelPref = null;
+const foldedFiles = new Set();
+function panelOpen() {
+  if (panelPref == null) { let v = null; try { v = localStorage.getItem('pdf.side'); } catch (e) { } panelPref = v == null ? !isPhone() : v === '1'; }
+  return panelPref;
+}
+function setPanel(on) {
+  panelPref = on; if (!isPhone()) try { localStorage.setItem('pdf.side', on ? '1' : '0'); } catch (e) { }
+  const s = $('#side'), b = $('#sideBtn'); if (!s) return;
+  s.hidden = !on; b.hidden = on;
+  if (on) markThumb();
+  if (fitMode) applyFit();
+}
+function fileGroups() {
+  const out = [];
+  doc.pages.forEach((p, i) => { const l = out[out.length - 1]; if (l && l.src === p.src) l.n++; else out.push({ src: p.src, at: i, n: 1, name: (sources.get(p.src) || {}).name || 'Dokumen' }); });
+  return out;
+}
 function renderThumbs() {
   const t = $('#thumbs'); if (!t) return;
-  t.innerHTML = doc.pages.map((p, i) => `<a data-i="${i}" class="${i === curPage ? 'on' : ''}"><div class="ph" style="aspect-ratio:${dims(p)[0]}/${dims(p)[1]}"></div>${i + 1}</a>`).join('');
-  t.onclick = e => { const a = e.target.closest('[data-i]'); if (a) gotoPage(+a.dataset.i); };
+  const gs = fileGroups();
+  t.innerHTML = gs.map((g, k) => `<section class="fg ${foldedFiles.has(g.src) ? 'fold' : ''}" data-g="${k}"><div class="fh"><button class="fold-b" data-fold="${esc(g.src)}" title="Lipat / buka">${ic('chev')}</button><button class="fn" data-i="${g.at}" title="${esc(g.name)}"><b>${esc(g.name)}</b><small>${g.n} halaman</small></button></div>
+    <div class="fp">${doc.pages.slice(g.at, g.at + g.n).map((p, j) => `<a data-i="${g.at + j}"><div class="ph" style="aspect-ratio:${dims(p)[0]}/${dims(p)[1]}"></div>${j + 1}</a>`).join('')}</div></section>`).join('');
+  t.onclick = e => {
+    const fb = e.target.closest('[data-fold]');
+    if (fb) { const id = fb.dataset.fold; if (foldedFiles.has(id)) foldedFiles.delete(id); else foldedFiles.add(id); $$('.fg', t).forEach((s, k) => s.classList.toggle('fold', foldedFiles.has(gs[k].src))); return; }
+    const a = e.target.closest('[data-i]'); if (!a) return;
+    gotoPage(+a.dataset.i);
+    if (isPhone()) setPanel(false);
+  };
   const tio = new IntersectionObserver(es => {
     for (const e of es) if (e.isIntersecting) {
       tio.unobserve(e.target);
       const p = doc.pages[+e.target.dataset.i]; if (!p) continue;
-      thumbFor(p, 200).then(u => { const ph = e.target.querySelector('.ph'); if (ph) { const im = new Image(); im.src = u; im.alt = ''; ph.replaceWith(im); } }).catch(() => { });
+      thumbFor(p, 260).then(u => { const ph = e.target.querySelector('.ph'); if (ph) { const im = new Image(); im.src = u; im.alt = ''; ph.replaceWith(im); } }).catch(() => { });
     }
   }, { root: t, rootMargin: '300px' });
   $$('a', t).forEach(a => tio.observe(a));
+  markThumb();
 }
 function markThumb() {
   const t = $('#thumbs'); if (!t) return;
-  $$('a.on', t).forEach(a => a.classList.remove('on'));
-  const a = t.querySelector(`a[data-i="${curPage}"]`);
-  if (a) { a.classList.add('on'); const r = a.offsetTop - t.scrollTop; if (r < 0 || r > t.clientHeight - 80) t.scrollTop = a.offsetTop - 40; }
+  const gs = fileGroups(), k = gs.findIndex(g => curPage >= g.at && curPage < g.at + g.n), g = gs[k];
+  if (!g) return;
+  $$('a.on, .fg.on', t).forEach(a => a.classList.remove('on'));
+  const sec = t.children[k], a = t.querySelector(`a[data-i="${curPage}"]`);
+  if (sec) sec.classList.add('on');
+  $('#sideNow').innerHTML = `<b title="${esc(g.name)}">${esc(g.name)}</b><small>Hal. ${curPage - g.at + 1}/${g.n}${gs.length > 1 ? ` · file ${k + 1}/${gs.length}` : ''}</small>`;
+  const sb = $('#sideBtn span'); if (sb) sb.textContent = (curPage + 1) + ' / ' + doc.pages.length;
+  if (!a || $('#side').hidden) return;
+  a.classList.add('on');
+  const el = sec && sec.classList.contains('fold') ? sec : a, r = el.getBoundingClientRect(), q = t.getBoundingClientRect();
+  if (r.top < q.top + 44) t.scrollTop += r.top - q.top - 52; else if (r.bottom > q.bottom) t.scrollTop += r.bottom - q.bottom + 12;
 }
 
 /* ---------- objek di halaman ---------- */
 function pageById(id) { return doc.pages.find(p => p.id === id); }
 function objEl(o) {
-  const st = `left:${o.x}px;top:${o.y}px;${o.w != null && (o.type !== 'text' || o.fixed) ? `width:${o.w}px;` : ''}${o.h != null && o.type !== 'text' ? `height:${o.h}px;` : ''}${o.rot ? `transform:rotate(${o.rot}deg);` : ''}${o.opacity != null && o.opacity < 1 ? `opacity:${o.opacity};` : ''}`;
+  const st = `left:${o.x}px;top:${o.y}px;${o.w != null && (o.type !== 'text' || o.fixed) ? `width:${o.w}px;` : ''}${o.h != null && o.type !== 'text' && o.type !== 'tbox' ? `height:${o.h}px;` : ''}${o.rot ? `transform:rotate(${o.rot}deg);` : ''}${o.opacity != null && o.opacity < 1 ? `opacity:${o.opacity};` : ''}`;
   const d = document.createElement('div');
   d.className = 'obj ' + o.type; d.dataset.oid = o.id; d.style.cssText = st;
   const w = o.w || 0, h = o.h || 0;
@@ -661,10 +742,16 @@ function objEl(o) {
     case 'text':
       if (o.fixed) d.classList.add('fixed');
       d.style.font = `${o.italic ? 'italic ' : ''}${o.bold ? '700 ' : ''}${o.size}px/1.2 ${FONTS[o.font || 'helv'].css}`;
-      d.style.color = o.color; d.style.textAlign = o.align || 'left';
+      d.style.color = o.color; d.style.textAlign = o.align || 'left'; if (o.underline) d.style.textDecoration = 'underline';
       d.textContent = o.text || '';
       break;
-    case 'image': { const a = assets.get(o.asset); if (a) d.innerHTML = `<img src="${a.url}" alt="">`; break; }
+    case 'tbox': {
+      const st2 = boxStyles(o), t = document.createElement('div');
+      d.style.cssText += st2.outer; t.className = 'tbi'; t.style.cssText = st2.inner; t.dataset.ph = 'Ketik di sini'; t.textContent = o.text || '';
+      d.append(t);
+      break;
+    }
+    case 'image': { const a = assets.get(o.asset); if (a && a.vec) { const g = vecPath(a.vec, o.thick || 1); d.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${g.w} ${g.h}" preserveAspectRatio="none"><path d="${g.d}" fill="${esc(o.color || '#111827')}"/></svg>`; } else if (a) d.innerHTML = `<img src="${a.url}" alt="">`; break; }
     case 'white': d.style.background = o.fill || '#fff'; break;
     case 'hl': break;
     case 'rect': d.innerHTML = `<svg width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${o.fill || 'none'}" stroke="${o.sw ? o.stroke : 'none'}" stroke-width="${o.sw || 0}"/></svg>`; break;
@@ -716,7 +803,13 @@ function selectionBox(o) {
   return b;
 }
 const refreshAllOverlays = () => doc.pages.forEach(drawOverlay);
+// kotak teks kosong yang ditinggalkan tidak disisakan di halaman
+function dropEmpty(keepId) {
+  const s = selected(); if (!s || s.o.type !== 'tbox' || s.o.id === keepId || (s.o.text || '').trim() || s.o.fill || s.o.sw) return;
+  s.p.objs = s.p.objs.filter(x => x !== s.o); commit();
+}
 function selectObj(pid, oid) {
+  if (sel) dropEmpty(oid);
   const prev = sel && sel.pid;
   sel = oid ? { pid, oid } : null;
   if (prev && prev !== pid) { const q = pageById(prev); if (q) drawOverlay(q); }
@@ -728,12 +821,12 @@ function measureText(o) {
   const probe = objEl(o); probe.style.visibility = 'hidden'; probe.style.left = '0'; probe.style.top = '0'; probe.style.transform = 'none';
   (document.querySelector('.ov') || document.body).append(probe);
   o.h = Math.ceil(probe.offsetHeight) || Math.ceil(o.size * 1.2);
-  if (!o.fixed) o.w = Math.ceil(probe.offsetWidth) + 1;
+  if (o.type !== 'tbox' && !o.fixed) o.w = Math.ceil(probe.offsetWidth) + 1;
   probe.remove();
 }
 function addObject(p, o, opts = {}) {
   o.id = uid(); p.objs.push(o);
-  if (o.type === 'text') measureText(o);
+  if (o.type === 'text' || o.type === 'tbox') measureText(o);
   drawOverlay(p);
   if (opts.select !== false) selectObj(p.id, o.id);
   if (!opts.noCommit) commit();
@@ -742,20 +835,21 @@ function addObject(p, o, opts = {}) {
 
 /* ---------- alat editor ---------- */
 const DRAW_TOOLS = new Set(['text', 'pen', 'hl', 'rect', 'ellipse', 'line', 'arrow', 'white', 'check', 'cross', 'date']);
-const TOOLBAR = [['select', 'select', 'Pilih'], ['textedit', 'textedit', 'Ubah teks'], ['text', 'text', 'Tambah teks'], ['image', 'image', 'Gambar'], ['-'], ['pen', 'pen', 'Coret'], ['hl', 'hl', 'Stabilo'], ['rect', 'rect', 'Kotak'], ['ellipse', 'ellipse', 'Lingkaran'], ['line', 'line', 'Garis'], ['arrow', 'arrow', 'Panah'], ['-'], ['white', 'white', 'Tutup'], ['check', 'check', 'Centang'], ['cross', 'cross', 'Silang'], ['date', 'date', 'Tanggal']];
+const TOOLBAR = [['select', 'select', 'Pilih'], ['textedit', 'textedit', 'Ubah teks'], ['text', 'tbox', 'Kotak teks'], ['sig', 'sign', 'Tanda tangan'], ['image', 'image', 'Gambar'], ['-'], ['pen', 'pen', 'Coret'], ['hl', 'hl', 'Stabilo'], ['rect', 'rect', 'Kotak'], ['ellipse', 'ellipse', 'Lingkaran'], ['line', 'line', 'Garis'], ['arrow', 'arrow', 'Panah'], ['-'], ['white', 'white', 'Tutup'], ['check', 'check', 'Centang'], ['cross', 'cross', 'Silang'], ['date', 'date', 'Tanggal']];
 function mountEditor(c) {
   c.innerHTML = `<div class="strip" id="strip">${TOOLBAR.map(t => t[0] === '-' ? '<span class="sepv"></span>' : `<button class="tb ${tool === t[0] ? 'on' : ''}" data-tool="${t[0]}">${ic(t[1])}${t[2]}</button>`).join('')}</div><div class="props" id="props" hidden></div>`;
   $('#strip').addEventListener('click', e => {
     const b = e.target.closest('[data-tool]'); if (!b) return;
     const t = b.dataset.tool;
     if (t === 'image') { pickFiles('image/*', false).then(fs => { if (fs[0]) addImageObject(fs[0]); }); return; }
+    if (t === 'sig') return openSigMenu(b);
     setTool(t);
   });
   mountViewer(c);
   renderProps();
 }
 function setTool(t) {
-  commitText();
+  commitText(); cancelPlace(); dropEmpty();
   tool = t; sel = null;
   $$('#strip .tb').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   refreshAllOverlays();
@@ -766,9 +860,14 @@ function bindViewer(scroll) {
   scroll.addEventListener('pointerdown', onPointerDown);
   // tanpa ini klik di halaman merebut fokus dari kotak teks yang baru dibuka
   scroll.addEventListener('mousedown', e => { if (noMouseDown && (e.target.closest('.ov') || e.target.closest('.obj'))) e.preventDefault(); });
-  scroll.addEventListener('dblclick', e => {
-    const oe = e.target.closest('.obj.text'); if (!oe) return;
-    const pg = oe.closest('.pg'); startTextEdit(pageById(pg.dataset.pid), oe.dataset.oid);
+  scroll.addEventListener('contextmenu', e => {
+    const oe = e.target.closest('.obj'), pg = oe && oe.closest('.pg');
+    if (placing) { e.preventDefault(); return cancelPlace(); }
+    if (!pg || (editingEl && e.target.closest('[contenteditable]'))) return;
+    e.preventDefault();
+    const p = pageById(pg.dataset.pid), o = p.objs.find(x => x.id === oe.dataset.oid); if (!o) return;
+    if (editingEl) commitText(true);
+    selectObj(p.id, o.id); objMenu(p, o, e.clientX, e.clientY);
   });
   scroll.addEventListener('wheel', e => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -793,7 +892,8 @@ function onPointerDown(e) {
   if (e.button > 0) return;
   noMouseDown = !e.target.closest('.textLayer') && !e.target.closest('[contenteditable]');
   const pgEl = e.target.closest('.pg');
-  if (editingEl && !e.target.closest('[contenteditable]')) commitText();
+  if (placing) { noMouseDown = true; return dropSignature(e, pgEl); }
+  if (editingEl && !e.target.closest('[contenteditable]')) commitText(!!(e.target.closest('.obj') || e.target.closest('.hd')));
   if (e.target.closest('[contenteditable]')) return;
   const hd = e.target.closest('.hd');
   if (hd) return startHandle(e, hd, pgEl);
@@ -805,25 +905,95 @@ function onPointerDown(e) {
   if (oe && pgEl) { e.preventDefault(); return startMove(e, oe, pgEl); }
   if (sel) selectObj(sel.pid, null);
 }
+let lastTap = { id: '', t: 0 };
+const pageAt = (x, y) => { const el = document.elementsFromPoint(x, y).find(n => n.classList && n.classList.contains('pg')); return el ? pageById(el.dataset.pid) : null; };
 function startMove(e, oe, pgEl) {
-  const p = pageById(pgEl.dataset.pid), o = p.objs.find(x => x.id === oe.dataset.oid);
+  let p = pageById(pgEl.dataset.pid);
+  const o = p.objs.find(x => x.id === oe.dataset.oid);
   if (!o) return;
+  const inText = o.type === 'tbox' && !!e.target.closest('.tbi'), start = { x: e.clientX, y: e.clientY };
   selectObj(p.id, o.id);
-  const s = ptAt(pgEl, e), ox = o.x, oy = o.y, cov = o.cover ? { ...o.cover } : null, [W, H] = dims(p);
-  let moved = false;
-  track(ev => {
-    const q = ptAt(pgEl, ev), dx = q.x - s.x, dy = q.y - s.y;
-    if (!moved && Math.hypot(dx, dy) * zoom < 3) return;
-    moved = true;
-    o.x = clamp(ox + dx, -(o.w || 0) * .8, W - 4); o.y = clamp(oy + dy, -(o.h || 0) * .8, H - 4);
+  const s = ptAt(pgEl, e), off = { x: s.x - o.x, y: s.y - o.y }, sc = $('#scroll');
+  let moved = false, last = e, vy = 0, raf = 0;
+  const apply = () => {
+    const q = o.cover ? null : pageAt(last.clientX, last.clientY);
+    if (q && q !== p) {   // pindah ke halaman (atau file) lain
+      const old = p; old.objs = old.objs.filter(x => x !== o); p = q; p.objs.push(o); sel = { pid: p.id, oid: o.id }; drawOverlay(old);
+    }
+    const m = ptAt(pgEls.get(p.id), last), [W, H] = dims(p), box = o.type === 'tbox';
+    let x = m.x - off.x, y = m.y - off.y;
+    if (box) {
+      const sn = 5 / zoom;
+      if (Math.abs(x + o.w / 2 - W / 2) < sn) x = (W - o.w) / 2;
+      if (Math.abs(y + o.h / 2 - H / 2) < sn) y = (H - o.h) / 2;
+      o.x = clamp(x, 0, Math.max(0, W - o.w)); o.y = clamp(y, 0, Math.max(0, H - o.h));
+    } else { o.x = clamp(x, -(o.w || 0) * .8, W - 4); o.y = clamp(y, -(o.h || 0) * .8, H - 4); }
     drawOverlay(p);
-  }, () => { if (moved) commit(); void cov; });
+  };
+  // pointer ditahan di tepi atas/bawah: gulir terus agar objek bisa dibawa ke halaman mana pun
+  const roll = () => { raf = 0; if (!vy) return; sc.scrollTop += vy; apply(); raf = requestAnimationFrame(roll); };
+  track(ev => {
+    if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 3) return;
+    moved = true; last = ev; closePop();
+    const r = sc.getBoundingClientRect();
+    vy = ev.clientY < r.top + 30 ? -12 : ev.clientY > r.bottom - 30 ? 12 : 0;
+    if (vy && !raf) raf = requestAnimationFrame(roll);
+    apply();
+  }, ev => {
+    vy = 0; cancelAnimationFrame(raf);
+    if (moved) { lastTap.id = ''; commit(); return; }
+    if (ev.type === 'pointercancel') return;
+    if (inText) return startTextEdit(p, o.id, { at: start });
+    const now = performance.now(), dbl = lastTap.id === o.id && now - lastTap.t < 450;
+    lastTap = dbl ? { id: '', t: 0 } : { id: o.id, t: now };
+    if (!dbl) return;
+    if (o.type === 'text' || o.type === 'tbox') startTextEdit(p, o.id);
+    else if (o.isSig) sigStylePop(p, o);
+  });
+}
+// klik kanan pada objek
+function objMenu(p, o, x, y) {
+  if (o.isSig) return sigStylePop(p, o);
+  if (o.type === 'tbox') return boxPop(p, o);
+  popMenu(x, y, [
+    ...(o.type === 'text' ? [{ icon: 'edit', label: 'Edit teks', run: () => startTextEdit(p, o.id) }] : []),
+    { icon: 'dup', label: 'Duplikat', run: () => objAction('dup') },
+    { icon: 'front', label: 'Ke depan', run: () => objAction('front') },
+    { icon: 'back', label: 'Ke belakang', run: () => objAction('back') },
+    { icon: 'trash', label: 'Hapus', run: () => objAction('del') },
+  ]);
+}
+function objBox(p, o) {
+  const el = pgEls.get(p.id), oe = el && $(`.obj[data-oid="${o.id}"]`, el);
+  return oe ? oe.getBoundingClientRect() : { left: innerWidth / 2 - 120, top: 120, bottom: 140 };
+}
+function boxPop(p, o) {
+  const sw = o.sw || 0, pad = o.pad == null ? 4 : o.pad, chip = (k, v, l, on) => `<button class="chip ${on ? 'on' : ''}" data-k="${k}" data-v="${v}">${l}</button>`;
+  const fills = ['#ffffff', '#fef9c3', '#dcfce7', '#dbeafe', '#fee2e2'];
+  const m = popPanel(objBox(p, o), `<button class="popx" data-a="edit">${ic('edit')}Edit teks</button>
+    <label class="lbl">Warna isian</label><div class="row">${chip('fill', '', 'Transparan', !o.fill)}${fills.map(c => `<button class="swatch ${o.fill === c ? 'on' : ''}" data-k="fill" data-v="${c}" style="background:${c}"></button>`).join('')}<input type="color" data-c="fill" value="${o.fill || '#ffffff'}" title="Warna lain"></div>
+    <label class="lbl">Garis tepi</label><div class="row">${chip('sw', 0, 'Tanpa garis', !sw)}${[1, 2, 3].map(n => chip('sw', n, n + ' px', sw === n)).join('')}<input type="color" data-c="stroke" value="${o.stroke || '#000000'}" title="Warna garis"></div>
+    <label class="lbl">Jarak tepi dalam</label><div class="row">${chip('pad', 1, 'Rapat', pad === 1)}${chip('pad', 4, 'Normal', pad === 4)}${chip('pad', 10, 'Lega', pad === 10)}</div>
+    <label class="lbl">Posisi di halaman</label><div class="row"><button class="chip" data-a="cx">Tengah mendatar</button><button class="chip" data-a="cy">Tengah tegak</button></div>
+    <div class="pop-f"><button class="btn sm" data-a="dup">${ic('dup')}Duplikat</button><button class="btn sm" data-a="front" title="Ke depan">${ic('front')}</button><button class="btn sm" data-a="back" title="Ke belakang">${ic('back')}</button><button class="btn sm danger" data-a="del">${ic('trash')}Hapus</button></div>`, 'w300');
+  const set = (k, v, fin) => { o[k] = v; if (k === 'stroke' && !o.sw) o.sw = 1; measureText(o); drawOverlay(p); if (fin) commit(); };
+  m.oninput = e => { if (e.target.dataset.c) set(e.target.dataset.c, e.target.value); };
+  m.onchange = e => { if (e.target.dataset.c) { set(e.target.dataset.c, e.target.value, true); boxPop(p, o); renderProps(); } };
+  m.onclick = e => {
+    const k = e.target.closest('[data-k]'), a = e.target.closest('[data-a]'), [W, H] = dims(p);
+    if (k) { set(k.dataset.k, k.dataset.k === 'fill' ? k.dataset.v : +k.dataset.v, true); boxPop(p, o); renderProps(); return; }
+    if (!a) return;
+    if (a.dataset.a === 'cx' || a.dataset.a === 'cy') { if (a.dataset.a === 'cx') o.x = (W - o.w) / 2; else o.y = (H - o.h) / 2; drawOverlay(p); commit(); return; }
+    closePop();
+    if (a.dataset.a === 'edit') startTextEdit(p, o.id); else objAction(a.dataset.a);
+  };
 }
 function startHandle(e, hd, pgEl) {
   e.preventDefault(); e.stopPropagation();
   const p = pageById(pgEl.dataset.pid), o = p.objs.find(x => x.id === sel.oid);
   if (!o) return;
-  const s = ptAt(pgEl, e), st = { x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot || 0, size: o.size };
+  const s = ptAt(pgEl, e), st = { x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot || 0, size: o.size, hmin: o.hmin || 0 };
+  closePop();
   if (hd.dataset.hd === 'rot') {
     const cx = st.x + st.w / 2, cy = st.y + st.h / 2;
     track(ev => {
@@ -844,6 +1014,9 @@ function startHandle(e, hd, pgEl) {
       if (hx && hy) { o.size = clamp(st.size * (w / st.w), 4, 400); o.fixed = o.fixed || false; }
       else { o.fixed = true; }
     }
+    if (o.type === 'tbox') {   // lebar kotak bebas, tinggi mengikuti isi
+      o.w = w = hx ? Math.max(o.size * 1.5 + 14, w) : st.w; o.hmin = hy ? h : st.hmin; measureText(o); h = o.h;
+    }
     const cxL = hx * (w - st.w) / 2, cyL = hy * (h - st.h) / 2;
     const cx = st.x + st.w / 2 + cxL * c - cyL * si, cy = st.y + st.h / 2 + cxL * si + cyL * c;
     o.w = w; o.h = h; o.x = cx - w / 2; o.y = cy - h / 2;
@@ -854,10 +1027,14 @@ function startHandle(e, hd, pgEl) {
 function startDraw(e, pgEl) {
   const p = pageById(pgEl.dataset.pid), s = ptAt(pgEl, e), t = tool;
   if (t === 'text') {
-    track(() => { }, () => {
-      const d = defaults.text;
+    // klik = kotak ukuran standar; seret = lebar kotak sesuai tarikan
+    const band = document.createElement('div'), [W, H] = dims(p), d = defaults.text; band.className = 'band';
+    let q = s;
+    track(ev => { q = ptAt(pgEl, ev); band.style.cssText = `left:${Math.min(s.x, q.x)}px;top:${Math.min(s.y, q.y)}px;width:${Math.abs(q.x - s.x)}px;height:${Math.abs(q.y - s.y)}px`; if (!band.isConnected) $('.ov', pgEl).append(band); }, ev => {
+      band.remove(); if (ev.type === 'pointercancel') return;
+      const drag = Math.abs(q.x - s.x) > 24, w = Math.min(W - 8, drag ? Math.abs(q.x - s.x) : 200), hmin = drag ? Math.abs(q.y - s.y) : 0;
       setToolQuiet();
-      const o = addObject(p, { type: 'text', x: s.x, y: s.y - d.size * .6, text: '', ...d }, { noCommit: true });
+      const o = addObject(p, { type: 'tbox', x: clamp(drag ? Math.min(s.x, q.x) : s.x - 6, 0, W - w), y: clamp(drag ? Math.min(s.y, q.y) : s.y - d.size * .6 - 4, 0, H - d.size * 2), w, hmin, text: '', ...d, fill: '', sw: 0, stroke: '#000000', pad: 4 }, { noCommit: true });
       startTextEdit(p, o.id);
     });
     return;
@@ -919,29 +1096,40 @@ function fitPen(o, raw) {
   o.x = x0; o.y = y0; o.w = Math.max(x1 - x0, .5); o.h = Math.max(y1 - y0, .5);
   o.pts = raw.map(([x, y]) => [+((x - x0) / o.w).toFixed(4), +((y - y0) / o.h).toFixed(4)]);
 }
-function startTextEdit(p, oid) {
+function startTextEdit(p, oid, opt = {}) {
   const el = pgEls.get(p.id); if (!el) return;
+  if (editingEl) { if (editingEl.oid === oid) return; commitText(); }
   sel = { pid: p.id, oid }; drawOverlay(p);
-  const oe = $(`.obj[data-oid="${oid}"]`, el); if (!oe) return;
+  const wrap = $(`.obj[data-oid="${oid}"]`, el); if (!wrap) return;
+  const oe = $('.tbi', wrap) || wrap;
   const box = $('.selbox', el); if (box) box.remove();
   oe.setAttribute('contenteditable', 'plaintext-only');
   if (oe.contentEditable !== 'plaintext-only') oe.setAttribute('contenteditable', 'true');
   oe.spellcheck = false;
-  editingEl = { oe, p, oid };
-  oe.focus();
-  const r = document.createRange(); r.selectNodeContents(oe); r.collapse(false);
+  wrap.classList.add('typing');
+  editingEl = { oe, wrap, p, oid };
+  oe.focus({ preventScroll: true });
+  let r = null;
+  if (opt.at) {   // kursor tepat di huruf yang diklik
+    try { if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(opt.at.x, opt.at.y); else { const c = document.caretPositionFromPoint(opt.at.x, opt.at.y); r = document.createRange(); r.setStart(c.offsetNode, c.offset); } } catch (e) { r = null; }
+    if (r && !oe.contains(r.startContainer)) r = null;
+  }
+  if (!r) { r = document.createRange(); r.selectNodeContents(oe); r.collapse(false); }
   const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-  oe.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Escape') { ev.preventDefault(); commitText(); } });
+  oe.addEventListener('input', () => { if (!oe.innerText.replace(/\n/g, '') && oe.innerText.length < 2) oe.textContent = ''; });
+  oe.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Escape') { ev.preventDefault(); commitText(); } if ((ev.ctrlKey || ev.metaKey) && 'biu'.includes(ev.key.toLowerCase())) { ev.preventDefault(); const k = { b: 'bold', i: 'italic', u: 'underline' }[ev.key.toLowerCase()], c = selected(); if (c) { applyProp(k, !c.o[k], true); renderProps(); } } });
   renderProps();
 }
-function commitText() {
+const typedText = oe => oe.innerText.replace(/\u00a0/g, ' ').replace(/\t/g, '    ').replace(/\n$/, '');
+function commitText(keepEmpty) {
   if (!editingEl) return;
   const { oe, p, oid } = editingEl; editingEl = null;
   const o = p.objs.find(x => x.id === oid);
   if (!o) return;
-  o.text = oe.innerText.replace(/ /g, ' ').replace(/\n$/, '');
+  o.text = typedText(oe);
   oe.removeAttribute('contenteditable');
-  if (!o.text.trim() && !o.cover) { p.objs = p.objs.filter(x => x.id !== oid); sel = null; }
+  const keep = o.cover || (o.type === 'tbox' && (keepEmpty || o.fill || o.sw));
+  if (!o.text.trim() && !keep) { p.objs = p.objs.filter(x => x.id !== oid); sel = null; }
   else measureText(o);
   if (pgEls.has(p.id)) drawOverlay(p);
   commit();
@@ -1073,15 +1261,17 @@ function renderProps() {
   const bar = $('#props'); if (!bar) return;
   const s = selected();
   let o = s && s.o, t = o ? o.type : tool;
-  if (!o && !['text', 'pen', 'hl', 'rect', 'ellipse', 'line', 'arrow', 'date'].includes(tool)) { bar.hidden = true; bar.innerHTML = tool === 'textedit' ? '' : ''; if (tool === 'textedit') { bar.hidden = false; bar.innerHTML = '<span class="pl">Klik baris teks pada halaman untuk mengubahnya. Huruf dicocokkan otomatis.</span>'; } return; }
+  if (!o && !['text', 'pen', 'hl', 'rect', 'ellipse', 'line', 'arrow', 'date'].includes(tool)) { bar.hidden = false; bar.innerHTML = `<span class="pl">${tool === 'textedit' ? 'Klik baris teks pada halaman untuk mengubahnya. Huruf dicocokkan otomatis.' : 'Pilih objek di halaman untuk mengatur gayanya.'}</span>`; return; }
   const src = o || (t === 'text' || t === 'date' ? defaults.text : t === 'pen' ? defaults.pen : t === 'hl' ? defaults.hl : defaults.shape);
   let h = '';
-  if (t === 'text' || t === 'date') {
+  if (o && o.isSig) h += sigStyleHtml(o);
+  else if (t === 'text' || t === 'date' || t === 'tbox') {
     h += `<select class="inp" data-p="font">${Object.entries(FONTS).map(([k, f]) => `<option value="${k}" ${src.font === k ? 'selected' : ''}>${f.label}</option>`).join('')}</select>
       <input class="inp" type="number" data-p="size" min="4" max="400" step="0.5" value="${+src.size}" style="width:66px" aria-label="Ukuran huruf">
-      <button class="ib ${src.bold ? 'on' : ''}" data-tog="bold" title="Tebal">${ic('bold')}</button><button class="ib ${src.italic ? 'on' : ''}" data-tog="italic" title="Miring">${ic('italic')}</button>
+      <button class="ib ${src.bold ? 'on' : ''}" data-tog="bold" title="Tebal">${ic('bold')}</button><button class="ib ${src.italic ? 'on' : ''}" data-tog="italic" title="Miring">${ic('italic')}</button><button class="ib ${src.underline ? 'on' : ''}" data-tog="underline" title="Garis bawah">${ic('underline')}</button>
       <span class="sepv"></span><button class="ib ${(src.align || 'left') === 'left' ? 'on' : ''}" data-al="left">${ic('left')}</button><button class="ib ${src.align === 'center' ? 'on' : ''}" data-al="center">${ic('center')}</button><button class="ib ${src.align === 'right' ? 'on' : ''}" data-al="right">${ic('right')}</button>
-      <span class="sepv"></span><input type="color" data-p="color" value="${src.color || '#000000'}" title="Warna">`;
+      <span class="sepv"></span><input type="color" data-p="color" value="${src.color || '#000000'}" title="Warna huruf">`;
+    if (t === 'tbox') h += `<button class="btn sm ghost" data-a="boxpop">${ic('tbox')}Kotak</button>`;
   } else if (t === 'hl') {
     h += `<span class="pl">Warna</span>${['#fde047', '#86efac', '#7dd3fc', '#fda4af'].map(c => `<button class="swatch ${src.fill === c ? 'on' : ''}" data-col="fill" data-v="${c}" style="background:${c}"></button>`).join('')}`;
   } else if (t === 'white') {
@@ -1094,13 +1284,15 @@ function renderProps() {
   if (o) {
     if (t !== 'white' && t !== 'hl') h += `<span class="sepv"></span><span class="pl">Transparansi</span><input type="range" data-p="opacity" min="0.1" max="1" step="0.05" value="${o.opacity == null ? 1 : o.opacity}">`;
     h += `<div class="sp"></div>`;
-    if (t === 'text') h += `<button class="btn sm ghost" data-a="retype">${ic('edit')}Ketik</button>`;
+    if (t === 'text' || t === 'tbox') h += `<button class="btn sm ghost" data-a="retype">${ic('edit')}Ketik</button>`;
     if (t === 'image') h += `<button class="btn sm ghost" data-a="allpages">${ic('copies')}Semua halaman</button>`;
     h += `<button class="ib" data-a="back" title="Ke belakang">${ic('back')}</button><button class="ib" data-a="front" title="Ke depan">${ic('front')}</button><button class="ib" data-a="dup" title="Duplikat">${ic('dup')}</button><button class="ib" data-a="del" title="Hapus">${ic('trash')}</button>`;
   }
   bar.hidden = false; bar.innerHTML = h;
+  bar.onmousedown = e => { if (e.target.closest('button')) e.preventDefault(); };   // kursor ketik tidak hilang saat menekan tombol
   bar.oninput = bar.onchange = e => {
     const k = e.target.dataset.p; if (!k) return;
+    if (k === 'thick') { const v = $('.tv', bar); if (v) v.textContent = thickLabel(+e.target.value); }
     const v = e.target.type === 'number' || e.target.type === 'range' ? +e.target.value : e.target.value;
     applyProp(k, v, e.type === 'change');
   };
@@ -1108,6 +1300,7 @@ function renderProps() {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.tog) { applyProp(b.dataset.tog, !src[b.dataset.tog], true); renderProps(); }
     else if (b.dataset.al) { applyProp('align', b.dataset.al, true); renderProps(); }
+    else if ('ink' in b.dataset) { applyProp('color', b.dataset.ink || null, true); renderProps(); }
     else if (b.dataset.col) { applyProp(b.dataset.col, b.dataset.v, true); renderProps(); }
     else if ('nofill' in b.dataset) { applyProp('fill', src.fill ? '' : '#ffffff', true); renderProps(); }
     else if (b.dataset.a) objAction(b.dataset.a);
@@ -1116,14 +1309,18 @@ function renderProps() {
 function applyProp(k, v, final) {
   const s = selected();
   if (s) {
-    if (editingEl && k === 'color') { s.o.color = v; editingEl.oe.style.color = v; return; }
-    if (editingEl) { const t = editingEl.oe.innerText; s.o.text = t; }
+    if (s.o.isSig && (k === 'thick' || k === 'color')) return styleSig(s.p, s.o, { [k]: v }, final);
+    if (k === 'size') { if (!(v >= 4)) return; v = Math.min(400, v); }
     s.o[k] = v;
-    if (s.o.type === 'text') measureText(s.o);
-    const wasEdit = editingEl && editingEl.oid === s.o.id;
-    if (wasEdit) { editingEl = null; }
-    drawOverlay(s.p);
-    if (wasEdit) startTextEdit(s.p, s.o.id);
+    if (editingEl && editingEl.oid === s.o.id) {   // sedang diketik: gaya diganti di tempat, kursor tidak berpindah
+      s.o.text = typedText(editingEl.oe);
+      const f = objEl(s.o); editingEl.wrap.style.cssText = f.style.cssText;
+      if (editingEl.oe !== editingEl.wrap) editingEl.oe.style.cssText = f.firstElementChild.style.cssText;
+    } else {
+      if (s.o.type === 'text' || s.o.type === 'tbox') measureText(s.o);
+      drawOverlay(s.p);
+    }
+    if (k === 'font' || k === 'bold' || k === 'italic') loadFont(s.o).then(() => { if (!editingEl && s.p.objs.includes(s.o)) { measureText(s.o); drawOverlay(s.p); } });
     if (final) commit();
   } else {
     const d = tool === 'text' || tool === 'date' ? defaults.text : tool === 'pen' ? defaults.pen : tool === 'hl' ? defaults.hl : defaults.shape;
@@ -1133,6 +1330,8 @@ function applyProp(k, v, final) {
 function objAction(a) {
   const s = selected(); if (!s) return;
   const { p, o } = s;
+  if (a === 'boxpop') { if (editingEl) commitText(true); selectObj(p.id, o.id); return boxPop(p, o); }
+  closePop();
   if (a === 'retype') return startTextEdit(p, o.id);
   if (a === 'del') { p.objs = p.objs.filter(x => x !== o); sel = null; drawOverlay(p); commit(); renderProps(); }
   else if (a === 'dup') { const c = JSON.parse(JSON.stringify(o)); c.x += 14; c.y += 14; delete c.cover; delete c.runKey; addObject(p, c); }
@@ -1380,12 +1579,13 @@ async function insertFiles(files, at) {
     const add = [];
     for (let i = 0; i < files.length; i++) {
       busyP(i / files.length, files[i].name);
-      add.push(...await sourcePages(await fileToSource(files[i])));
+      try { add.push(...await sourcePages(await fileToSource(files[i]))); } catch (e) { if (files.length === 1) throw e; toast('Tidak bisa dibaca: ' + files[i].name); }
     }
+    if (!add.length) throw new Error('Tidak ada file yang bisa dibuka');
     doc.pages.splice(at, 0, ...add);
     pageSel = new Set(add.map(p => p.id));
     commit();
-    if (view === 'pages') { renderGrid(); renderPgBar(); } else renderAll();
+    if (view === 'pages') { renderGrid(); renderPgBar(); } else { curPage = at; renderAll(); }
     toast(add.length + ' halaman disisipkan');
   } catch (e) { if (e.message !== 'Dibatalkan') toast(e.message); }
   done();
@@ -1520,21 +1720,45 @@ async function doMerge() {
 }
 
 /* ---------- hasil & simpan ---------- */
+const asPdfFile = (blob, name) => new File([blob], name, { type: 'application/pdf' });
+const canShareFiles = (() => { try { return !!navigator.canShare && navigator.canShare({ files: [asPdfFile(new Blob(['x']), 'a.pdf')] }); } catch (e) { return false; } })();
+const canCopyPdf = (() => { try { return !!(window.ClipboardItem && ClipboardItem.supports && ClipboardItem.supports('application/pdf')); } catch (e) { return false; } })();
+// seret keluar ke Finder/folder/aplikasi lain: hanya browser Chromium di komputer
+const canDragOut = !matchMedia('(pointer: coarse)').matches && !!window.chrome;
+async function shareFiles(files) {
+  try { await navigator.share({ files }); return true; } catch (e) {
+    if (e.name === 'AbortError') return false;
+    toast(e.name === 'NotAllowedError' ? 'File sudah siap. Klik Bagikan sekali lagi.' : 'Browser ini tidak bisa membagikan file, pakai Unduh');
+    return false;
+  }
+}
+function dragChips(files) {
+  if (!canDragOut) return '';
+  return `<div class="dragout">${files.map((f, i) => `<div class="dragfile" draggable="true" data-df="${i}" title="Seret ke folder, Finder, atau aplikasi lain">${ic('file')}<div><b>${esc(f.name)}</b><small>${fmtSize(f.size)} · tahan lalu seret ke folder atau aplikasi</small></div>${ic('grip')}</div>`).join('')}</div>`;
+}
+function bindDragChips(root, files) {
+  const urls = new Map();
+  root.ondragstart = e => {
+    const c = e.target.closest('[data-df]'); if (!c) return;
+    const f = files[+c.dataset.df]; let u = urls.get(f); if (!u) urls.set(f, u = URL.createObjectURL(f));
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData('DownloadURL', `application/pdf:${f.name.replace(/:/g, '-')}:${u}`);
+  };
+}
 function resultDialog({ title, name, blob, pages, before, onEdit }) {
   const pct = before ? Math.round((1 - blob.size / before) * 100) : null;
   const m = modal(`<div class="reshead"><i>${ic('ok')}</i><div><h3 style="font-size:17px">${esc(title)}</h3><span class="mut sm">${fmtSize(blob.size)}${pages ? ' · ' + pages + ' halaman' : ''}${pct != null && pct > 0 ? ' · lebih kecil ' + pct + '%' : ''} · tercatat di Riwayat</span></div></div>
-    <label class="lbl">Nama file</label><input class="inp" id="rName" style="width:100%" value="${esc(baseName(name))}">
-    <div class="dlg-f"><button class="btn" data-a="close">Tutup</button>${navigator.canShare ? `<button class="btn" data-a="share">${ic('share')}Bagikan</button>` : ''}${onEdit ? `<button class="btn" data-a="edit">${ic('edit')}Edit</button>` : ''}<button class="btn primary" data-a="down">${ic('down')}Unduh</button></div>`);
+    <label class="lbl">Nama file</label><input class="inp" id="rName" style="width:100%" value="${esc(baseName(name))}"><div id="rDrag"></div>
+    <div class="dlg-f"><button class="btn" data-a="close">Tutup</button>${canShareFiles ? `<button class="btn" data-a="share">${ic('share')}Bagikan</button>` : ''}${onEdit ? `<button class="btn" data-a="edit">${ic('edit')}Edit</button>` : ''}<button class="btn primary" data-a="down">${ic('down')}Unduh</button></div>`);
+  const chips = () => { const fs = [asPdfFile(blob, pdfName($('#rName', m).value))]; $('#rDrag', m).innerHTML = dragChips(fs); bindDragChips($('#rDrag', m), fs); };
+  chips(); $('#rName', m).onchange = chips;
   m.addEventListener('click', async e => {
     const a = e.target.closest('[data-a]'); if (!a) return;
     const nm = pdfName($('#rName', m).value);
     if (a.dataset.a === 'close') m.close();
     else if (a.dataset.a === 'edit') { m.close(); onEdit(); }
     else if (a.dataset.a === 'down') { saveBlob(blob, nm); }
-    else if (a.dataset.a === 'share') {
-      const f = new File([blob], nm, { type: 'application/pdf' });
-      try { if (navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: nm }); else saveBlob(blob, nm); } catch (err) { }
-    }
+    else if (a.dataset.a === 'share') shareFiles([asPdfFile(blob, nm)]);
   });
   return m;
 }
@@ -1553,58 +1777,239 @@ function docNote() {
   if (n - sigs) parts.push((n - sigs) + ' suntingan');
   return parts.join(' · ') || 'Disimpan';
 }
-function openSave() {
-  commitText();
-  const hasCover = doc.pages.some(p => p.objs.some(isCovering));
-  const m = modal(`<div class="dlg-h"><h3>Unduh PDF</h3></div>
-    <label class="lbl" style="margin-top:0">Nama file</label><input class="inp" id="sName" style="width:100%" value="${esc(doc.name)}">
-    ${hasCover ? `<label class="tgl"><input type="checkbox" id="sBurn"><span>Hapus permanen isi yang ditutup<small>Teks yang diubah atau ditutup masih bisa disalin dari lapisan bawah. Centang untuk dokumen rahasia: halaman yang disunting dijadikan gambar 200 dpi sehingga isi lamanya benar-benar hilang.</small></span></label>` : ''}
-    <div class="dlg-f"><button class="btn" data-a="0">Batal</button><button class="btn primary" data-a="1">${ic('down')}Unduh</button></div>`);
-  m.addEventListener('click', async e => {
-    const a = e.target.closest('[data-a]'); if (!a) return;
-    if (a.dataset.a === '0') return m.close();
-    const nm = $('#sName', m).value.trim() || doc.name, burn = $('#sBurn', m) && $('#sBurn', m).checked;
-    m.close();
-    if (nm !== doc.name) { doc.name = nm; commit(); renderTop(); }
-    busy('Membuat PDF');
-    try {
-      const bytes = await buildPdf(doc, { burnCovers: burn, onProgress: busyP }), blob = new Blob([bytes], { type: 'application/pdf' });
-      await saveResultHistory(docOp(), pdfName(nm), blob, docNote(), doc.pages.length);
-      done();
-      saveBlob(blob, pdfName(nm));
-      toast('Tersimpan: ' + pdfName(nm) + ' · ' + fmtSize(blob.size));
-    } catch (err) { done(); toast(err.message || 'Gagal membuat PDF'); }
-  });
+// Satu berkas per file sumber (urutan halaman seperti di dokumen)
+function splitDocs() {
+  const by = new Map();
+  for (const p of doc.pages) { if (!by.has(p.src)) by.set(p.src, []); by.get(p.src).push(p); }
+  return [...by].map(([id, pages]) => ({ name: baseName((sources.get(id) || {}).name || 'dokumen'), pages }));
 }
-
-/* ---------- panel tanda tangan ---------- */
-async function renderSignPanel(panel) {
-  panel.hidden = false;
-  const rows = (await DB.getAll('sigs').catch(() => [])).sort((a, b) => b.at - a.at);
-  if (!panel.isConnected) return;
-  panel.innerHTML = `<h3>Tanda tangan & stempel</h3><p class="hint">Klik salah satu untuk menaruhnya di halaman yang sedang tampil, lalu geser dan atur ukurannya.</p>
-    <div class="acts"><button class="btn primary" id="sigNew">${ic('plus')}Buat baru</button><button class="btn" id="sigUp">${ic('up')}Unggah foto</button></div>
-    ${rows.length ? `<label class="lbl">Tersimpan</label><div class="sigs">${rows.map(r => `<div class="sig" data-id="${r.id}" title="${esc(r.name)}"><img src="${URL.createObjectURL(r.blob)}" alt="${esc(r.name)}"><button data-del title="Hapus">${ic('trash')}</button></div>`).join('')}</div>` : '<div class="empty" style="padding:22px 6px">Belum ada tanda tangan tersimpan.</div>'}`;
-  $('#sigNew', panel).onclick = () => signDialog('draw');
-  $('#sigUp', panel).onclick = () => signDialog('upload');
-  panel.onclick = async e => {
-    const s = e.target.closest('.sig'); if (!s) return;
-    if (e.target.closest('[data-del]')) {
-      if (await ask('Hapus tanda tangan?', 'Yang sudah ditaruh di dokumen tetap ada.', 'Hapus', true)) { await DB.del('sigs', s.dataset.id); renderSignPanel(panel); }
+// Halaman jadi gambar PNG, lengkap dengan semua suntingan: lewat PDF hasil agar persis sama
+async function pagePng(blob, n) {
+  const { pdf } = await openPdfjs(blob);
+  try {
+    const pg = await pdf.getPage(n), v0 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: Math.min(3, 2400 / Math.max(v0.width, v0.height)) });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const x = c.getContext('2d', { alpha: false }); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: x, viewport: vp }).promise;
+    return await new Promise((ok, no) => c.toBlob(b => (b ? ok(b) : no(new Error('Gambar tidak bisa dibuat'))), 'image/png'));
+  } finally { pdf.destroy(); }
+}
+// Ekspor: PDF disiapkan begitu jendela terbuka, sehingga Bagikan/Salin/seret langsung bisa dipakai (browser menuntut aksi segera setelah klik)
+function openSave() {
+  if (!doc || $('#sName')) return;
+  commitText(); cancelPlace(); closePop(); dropEmpty();
+  const hasCover = doc.pages.some(p => p.objs.some(isCovering)), parts = splitDocs(), multi = parts.length > 1, total = doc.pages.length;
+  const card = (a, i, t, d, cls = '') => `<button class="excard ${cls}" data-a="${a}"><i>${ic(i)}</i><div><b>${t}</b><span>${d}</span></div></button>`;
+  const m = modal(`<div class="dlg-h"><h3>Ekspor</h3><button class="ib" data-a="0" title="Tutup">${ic('x')}</button></div>
+    <label class="lbl" style="margin-top:0">Nama file</label><input class="inp" id="sName" style="width:100%" value="${esc(doc.name)}">
+    ${multi ? `<div class="seg" id="sMode" style="margin-top:10px"><button data-mode="one" class="on">Satu PDF gabungan</button><button data-mode="each">Terpisah, ${parts.length} file</button></div>` : ''}
+    ${hasCover ? `<label class="tgl"><input type="checkbox" id="sBurn"><span>Hapus permanen isi yang ditutup<small>Teks yang diubah atau ditutup masih bisa disalin dari lapisan bawah. Centang untuk dokumen rahasia: halaman yang disunting dijadikan gambar 200 dpi sehingga isi lamanya benar-benar hilang.</small></span></label>` : ''}
+    <div class="excards">${card('down', 'down', 'Unduh PDF', 'Simpan ke folder unduhan', 'main')}
+      ${canShareFiles ? card('share', 'share', 'Bagikan file', 'WhatsApp, AirDrop, email, atau Salin dari menu berbagi') : ''}
+      ${canCopyPdf ? card('copypdf', 'copy', 'Salin file', 'Lalu tempel di folder atau aplikasi lain') : ''}
+      ${window.ClipboardItem ? `<div class="excard"><i>${ic('copy')}</i><div><b>Salin sebagai gambar</b><span>Lalu tempel (Ctrl/⌘+V) di WhatsApp, email, atau dokumen</span><div class="row" style="margin-top:8px">${total > 1 ? `<span class="sm mut">Halaman</span><input class="inp" id="sPg" type="number" min="1" max="${total}" value="${curPage + 1}" style="width:64px;height:30px"><span class="sm mut">dari ${total}</span>` : ''}<button class="btn sm" data-a="img">${ic('copy')}Salin</button></div></div></div>` : ''}</div>
+    <div id="sDrag"></div><div class="mut sm" id="sStat" style="margin-top:10px">Menyiapkan PDF…</div>`);
+  let each = false, job = null, logged = null;
+  const key = () => JSON.stringify([each, !!($('#sBurn', m) && $('#sBurn', m).checked)]);
+  const nameNow = () => $('#sName', m).value.trim() || doc.name;
+  const named = r => r.blobs.map((b, i) => asPdfFile(b, pdfName(r.each ? parts[i].name : nameNow())));
+  const prepare = () => {
+    const k = key(); if (job && job.key === k) return job.run;
+    const burnCovers = JSON.parse(k)[1], on = (p, t) => { const st = $('#sStat', m); if (st && job && job.key === k) st.textContent = (t || 'Menyiapkan PDF') + '…'; };
+    const j = job = { key: k };
+    j.run = (async () => {
+      const blobs = [], list = each ? parts : [{ pages: null }];
+      for (const q of list) blobs.push(new Blob([await buildPdf(doc, { burnCovers, onProgress: on, ...(q.pages ? { pages: q.pages } : {}) })], { type: 'application/pdf' }));
+      const r = { blobs, each: list === parts, key: k };
+      if (job === j) ready(r);
+      return r;
+    })();
+    j.run.catch(err => { if (job === j) { job = null; const st = $('#sStat', m); if (st) st.textContent = err.message || 'Gagal membuat PDF'; } });
+    return j.run;
+  };
+  const ready = r => {
+    const fs = named(r), box = $('#sDrag', m); if (!box) return;
+    box.innerHTML = dragChips(fs); bindDragChips(box, fs);
+    $('#sStat', m).textContent = `Siap · ${r.blobs.length > 1 ? r.blobs.length + ' file · ' : ''}${fmtSize(r.blobs.reduce((n, b) => n + b.size, 0))}`;
+  };
+  const log = async r => {   // satu catatan riwayat per hasil
+    if (logged === r) return; logged = r;
+    if (!r.each) await saveResultHistory(docOp(), pdfName(nameNow()), r.blobs[0], docNote(), total);
+    else for (let i = 0; i < parts.length; i++) await saveResultHistory(docOp(), pdfName(parts[i].name), r.blobs[i], docNote(), parts[i].pages.length);
+  };
+  m.addEventListener('dragend', e => { if (e.dataTransfer.dropEffect !== 'none' && job) job.run.then(log).catch(() => { }); });
+  m.addEventListener('change', e => {
+    if (e.target.id === 'sBurn') prepare();
+    if (e.target.id === 'sName') { const nm = nameNow(); if (nm !== doc.name) { doc.name = nm; commit(); } if (job) job.run.then(r => { if (r.key === key()) ready(r); }).catch(() => { }); }
+  });
+  m.addEventListener('click', async e => {
+    const md = e.target.closest('[data-mode]');
+    if (md) { each = md.dataset.mode === 'each'; $$('[data-mode]', m).forEach(b => b.classList.toggle('on', b === md)); prepare(); return; }
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    const act = a.dataset.a;
+    if (act === '0') return m.close();
+    if (act === 'img') {
+      const n = clamp(Math.round(+($('#sPg', m) || {}).value || 1), 1, total);
+      // Safari mewajibkan ClipboardItem dibuat langsung saat klik, isinya boleh menyusul
+      const png = prepare().then(r => { if (!r.each) return pagePng(r.blobs[0], n); const i = parts.findIndex(q => q.pages.includes(doc.pages[n - 1])); return pagePng(r.blobs[i], parts[i].pages.indexOf(doc.pages[n - 1]) + 1); });
+      a.disabled = true;
+      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast(`Halaman ${n} tersalin sebagai gambar. Tempel di WhatsApp dengan Ctrl/⌘+V.`, 4500); } catch (err) { toast(err && err.name === 'NotAllowedError' ? 'Browser menolak akses papan klip. Klik Salin sekali lagi.' : 'Gambar tidak bisa disalin di browser ini'); }
+      a.disabled = false;
       return;
     }
-    const r = await DB.get('sigs', s.dataset.id);
-    if (r) placeSignature(r);
+    if (act === 'copypdf') {
+      try { await navigator.clipboard.write([new ClipboardItem({ 'application/pdf': prepare().then(r => r.blobs[0]) })]); toast('File tersalin, silakan tempel'); prepare().then(log); } catch (err) { toast('File tidak bisa disalin di browser ini'); }
+      return;
+    }
+    try {
+      const r = await prepare(), fs = named(r);
+      if (act === 'share') { if (await shareFiles(fs)) { log(r); m.close(); } return; }
+      m.close();
+      for (const f of fs) { saveBlob(f, f.name); if (fs.length > 1) await new Promise(q => setTimeout(q, 350)); }
+      toast(fs.length > 1 ? fs.length + ' file diunduh' : 'Tersimpan: ' + fs[0].name + ' · ' + fmtSize(fs[0].size));
+      log(r);
+    } catch (err) { toast(err.message || 'Gagal membuat PDF'); }
+  });
+  prepare();
+}
+
+/* ---------- tanda tangan: daftar, tempel sekali klik, tebal & warna ---------- */
+const sigRows = async () => (await DB.getAll('sigs').catch(() => [])).sort((a, b) => b.at - a.at);
+const sigListHtml = rows => `<div class="sigs">${rows.map(r => `<div class="sig" data-id="${esc(r.id)}" title="${esc(r.name)}"><img src="${URL.createObjectURL(r.blob)}" alt="${esc(r.name)}"><button data-del title="Hapus">${ic('trash')}</button></div>`).join('')}</div>`;
+async function sigListClick(e, refresh) {
+  const s = e.target.closest('.sig'); if (!s) return;
+  if (e.target.closest('[data-del]')) {
+    if (await ask('Hapus tanda tangan?', 'Yang sudah ditaruh di dokumen tetap ada.', 'Hapus', true)) { await DB.del('sigs', s.dataset.id); refresh(); }
+    return;
+  }
+  const r = await DB.get('sigs', s.dataset.id);
+  if (r) beginPlace(r, e);
+}
+async function renderSignPanel(panel) {
+  panel.hidden = false;
+  const rows = await sigRows();
+  if (!panel.isConnected) return;
+  panel.innerHTML = `<h3>Tanda tangan & stempel</h3><p class="hint">Pilih salah satu, lalu klik sekali di halaman untuk menempelkannya. Klik dua kali atau klik kanan pada tanda tangan untuk mengatur tebal dan warna.</p>
+    <div class="acts"><button class="btn primary" id="sigNew">${ic('plus')}Buat baru</button><button class="btn" id="sigUp">${ic('up')}Unggah foto</button></div>
+    ${rows.length ? `<label class="lbl">Tersimpan</label>${sigListHtml(rows)}` : '<div class="empty" style="padding:22px 6px">Belum ada tanda tangan tersimpan.</div>'}`;
+  $('#sigNew', panel).onclick = () => signDialog('draw');
+  $('#sigUp', panel).onclick = () => signDialog('upload');
+  panel.onclick = e => sigListClick(e, () => renderSignPanel(panel));
+}
+async function openSigMenu(btn) {
+  commitText(); cancelPlace();
+  const rows = await sigRows();
+  if (!rows.length) return signDialog('draw');
+  const m = popPanel(btn.getBoundingClientRect(), `<b>Pilih tanda tangan</b><p class="mut sm">Lalu klik sekali di halaman untuk menempelkan.</p>${sigListHtml(rows)}<div class="pop-f"><button class="btn sm primary" data-n="draw">${ic('plus')}Buat baru</button><button class="btn sm" data-n="upload">${ic('up')}Unggah foto</button></div>`, 'w300');
+  m.onclick = e => {
+    const n = e.target.closest('[data-n]'); if (n) { closePop(); return signDialog(n.dataset.n); }
+    const del = e.target.closest('[data-del]'); if (e.target.closest('.sig') && !del) closePop();
+    sigListClick(e, () => openSigMenu(btn));
   };
 }
-async function placeSignature(r) {
-  const a = await newAsset(r.blob, 's' + r.id), p = doc.pages[curPage] || doc.pages[0], [W, H] = dims(p);
-  const maxW = r.kind === 'stamp' ? 120 : 150, k = Math.min(maxW / a.w, 80 / a.h * (r.kind === 'stamp' ? 1.6 : 1)), w = a.w * k, h = a.h * k;
-  const stack = p.objs.filter(o => o.isSig).length;
-  addObject(p, { type: 'image', isSig: true, asset: a.id, x: W - w - 54 - stack * 16, y: H - h - 72 - stack * 16, w, h });
-  const el = pgEls.get(p.id), sc = $('#scroll');
-  if (el && sc) sc.scrollTo({ top: el.offsetTop + (H - h - 72) * zoom - sc.clientHeight / 2, behavior: 'smooth' });
-  toast('Geser ke posisi yang diinginkan');
+const sigAsset = r => (r.vec ? newAsset(new Blob([JSON.stringify(r.vec)], { type: 'application/json' }), 'v' + r.id) : newAsset(r.blob, 's' + r.id));
+let placing = null;
+async function beginPlace(r, ev) {
+  cancelPlace(); commitText();
+  if (!$('#scroll')) show('sign');
+  const a = await sigAsset(r), stamp = r.kind === 'stamp', k = Math.min((stamp ? 120 : 150) / a.w, 80 / a.h * (stamp ? 1.6 : 1));
+  if (!$('#scroll')) return;
+  if (tool !== 'select') setToolQuiet();
+  if (sel) selectObj(sel.pid, null);
+  const o = { type: 'image', isSig: true, asset: a.id, w: a.w * k, h: a.h * k, ...(a.vec ? { color: r.color || '#111827', thick: 1 } : {}) };
+  const ghost = document.createElement('div'); ghost.className = 'sigghost'; ghost.hidden = true;
+  const el = objEl({ ...o, id: 'ghost', x: 0, y: 0 }); ghost.append(el); document.body.append(ghost);
+  const hint = document.createElement('div'); hint.className = 'pending-hint'; hint.innerHTML = `<span>${matchMedia('(hover: none)').matches ? 'Ketuk' : 'Klik'} sekali di halaman untuk menempelkan</span><button>Batal</button>`;
+  hint.querySelector('button').onclick = cancelPlace; $('#vw').append(hint);
+  $('#scroll').classList.add('placing');
+  const mv = e => {
+    if (e.pointerType === 'touch') return;
+    const t = document.elementFromPoint(e.clientX, e.clientY);
+    ghost.hidden = !(t && t.closest('#scroll'));
+    ghost.style.transform = `translate(${e.clientX}px,${e.clientY}px) scale(${zoom}) translate(-50%,-50%)`;
+  };
+  addEventListener('pointermove', mv);
+  placing = { o, ghost, hint, mv };
+  if (ev && ev.clientX != null) mv(ev);
+}
+function cancelPlace() {
+  if (!placing) return;
+  removeEventListener('pointermove', placing.mv); placing.ghost.remove(); placing.hint.remove(); placing = null;
+  const s = $('#scroll'); if (s) s.classList.remove('placing');
+}
+function dropSignature(e, pgEl) {
+  if (!pgEl) return;
+  if (e.pointerType !== 'touch') e.preventDefault();
+  const sx = e.clientX, sy = e.clientY;
+  track(() => { }, ev => {
+    if (!placing || ev.type === 'pointercancel' || Math.hypot(ev.clientX - sx, ev.clientY - sy) > 12) return;   // sedang menggulir
+    const p = pageById(pgEl.dataset.pid), q = ptAt(pgEl, ev), [W, H] = dims(p), o = placing.o;
+    cancelPlace();
+    addObject(p, { ...o, x: clamp(q.x - o.w / 2, 0, Math.max(0, W - o.w)), y: clamp(q.y - o.h / 2, 0, Math.max(0, H - o.h)) });
+    if (!tipShown) { tipShown = true; toast('Seret untuk menggeser. Klik dua kali atau klik kanan untuk tebal dan warna.', 5000); }
+  });
+}
+let tipShown = false;
+
+const thickLabel = v => v.toFixed(2).replace('.', ',') + '×';
+const isVecSig = o => { const a = assets.get(o.asset); return !!(a && a.vec); };
+function sigStyleHtml(o) {
+  const t = o.thick || 1, raster = !isVecSig(o), c = o.color || '';
+  return `<span class="pl">Ketebalan</span><input type="range" data-p="thick" min="0.3" max="3" step="0.05" value="${t}" aria-label="Ketebalan"><span class="pl tv" style="width:38px">${thickLabel(t)}</span><span class="sepv"></span><span class="pl">Warna</span>${raster ? `<button class="chip ${c ? '' : 'on'}" data-ink="">Asli</button>` : ''}${INK.map(k => `<button class="swatch ${c === k[0] ? 'on' : ''}" data-ink="${k[0]}" style="background:${k[0]}" title="${k[1]}"></button>`).join('')}<input type="color" data-p="color" value="${c || '#111827'}" title="Warna lain">`;
+}
+function sigStylePop(p, o) {
+  const t = o.thick || 1, c = o.color || '', raster = !isVecSig(o);
+  const m = popPanel(objBox(p, o), `<label class="lbl" style="margin-top:0">Ketebalan · <span class="tv">${thickLabel(t)}</span></label><input type="range" data-p="thick" min="0.3" max="3" step="0.05" value="${t}">
+    <div class="row thk">${[['Tipis', .6], ['Asli', 1], ['Tebal', 1.6], ['Sangat tebal', 2.4]].map(q => `<button class="chip ${Math.abs(t - q[1]) < .01 ? 'on' : ''}" data-th="${q[1]}">${q[0]}</button>`).join('')}</div>
+    <label class="lbl">Warna</label><div class="row">${raster ? `<button class="chip ${c ? '' : 'on'}" data-ink="">Asli</button>` : ''}${[...INK, ['#067647', 'Hijau'], ['#6941c6', 'Ungu']].map(k => `<button class="swatch ${c === k[0] ? 'on' : ''}" data-ink="${k[0]}" style="background:${k[0]}" title="${k[1]}"></button>`).join('')}<input type="color" data-p="color" value="${c || '#111827'}" title="Warna lain"></div>
+    <div class="pop-f"><button class="btn sm" data-a="dup">${ic('dup')}Duplikat</button>${doc.pages.length > 1 ? `<button class="btn sm" data-a="allpages">${ic('copies')}Semua halaman</button>` : ''}<button class="btn sm danger" data-a="del">${ic('trash')}Hapus</button></div>`, 'w300');
+  const set = (ch, fin) => {
+    if (ch.thick) { $('.tv', m).textContent = thickLabel(ch.thick); $('[data-p=thick]', m).value = ch.thick; $$('[data-th]', m).forEach(b => b.classList.toggle('on', +b.dataset.th === ch.thick)); }
+    if ('color' in ch) { $$('[data-ink]', m).forEach(b => b.classList.toggle('on', b.dataset.ink === (ch.color || ''))); if (ch.color) $('[data-p=color]', m).value = ch.color; }
+    styleSig(p, o, ch, fin); if (fin) renderProps();
+  };
+  m.oninput = m.onchange = e => { const k = e.target.dataset.p; if (k) set({ [k]: k === 'thick' ? +e.target.value : e.target.value }, e.type === 'change'); };
+  m.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.th) set({ thick: +b.dataset.th }, true);
+    else if ('ink' in b.dataset) set({ color: b.dataset.ink || null }, true);
+    else if (b.dataset.a) { closePop(); objAction(b.dataset.a); }
+  };
+}
+// kotak menyesuaikan tebal baru; titik tengah dan ukuran goresan di halaman tidak berubah
+function refit(o, w0, w1, h1) { const s = o.w / w0, cx = o.x + o.w / 2, cy = o.y + o.h / 2; o.w = w1 * s; o.h = h1 * s; o.x = cx - o.w / 2; o.y = cy - o.h / 2; }
+let styleSeq = 0; const inkOf = new WeakMap(), styleTemp = new Set();
+async function styleSig(p, o, ch, final) {
+  const a = assets.get(o.asset); if (!a) return;
+  const at = () => doc.pages.find(q => q.objs.includes(o));
+  if (a.vec) {
+    const g0 = vecPath(a.vec, o.thick || 1); Object.assign(o, ch);
+    const g = vecPath(a.vec, o.thick || 1); refit(o, g0.w, g.w, g.h);
+    drawOverlay(p); if (final) commit();
+    return;
+  }
+  const base = assets.get(o.base || o.asset); if (!base) return;
+  o.base = base.id; Object.assign(o, ch);
+  const seq = ++styleSeq, k = o.thick || 1, plain = k === 1 && !o.color, id = plain ? base.id : `${base.id}~${doc.id}~${k}~${o.color || ''}`;
+  try {
+    if (!assets.has(id)) {
+      let ink = inkOf.get(base); if (!ink) inkOf.set(base, ink = new RasterInk(await fileToCanvas(base.blob, 1800)));
+      const c = ink.render(k, o.color), blob = await new Promise(r => c.toBlob(r, 'image/png'));
+      if (seq !== styleSeq) return;
+      const n = await registerAsset(id, blob); n.dirty = true; styleTemp.add(id);
+    }
+  } catch (e) { return toast('Tanda tangan ini tidak bisa diubah'); }
+  if (seq !== styleSeq) return;
+  const q = at(); if (!q) return;
+  const n = assets.get(id); refit(o, assets.get(o.asset).w, n.w, n.h); o.asset = id;
+  drawOverlay(q);
+  if (!final) return;
+  for (const t of styleTemp) if (t !== id) { const x = assets.get(t); if (x) { URL.revokeObjectURL(x.url); assets.delete(t); } }
+  styleTemp.clear(); commit();
+}
+async function placeSignature(r, p = doc.pages[curPage] || doc.pages[0], x, y) {
+  await beginPlace(r); const o = placing.o, [W, H] = dims(p); cancelPlace();
+  return addObject(p, { ...o, x: x == null ? W - o.w - 54 : x, y: y == null ? H - o.h - 72 : y });
 }
 
 const SIG_FONTS = ['Dancing Script', 'Great Vibes', 'Sacramento', 'Allura', 'Alex Brush', 'Mr Dafoe', 'Yellowtail', 'Satisfy', 'Kaushan Script', 'Caveat'];
@@ -1620,7 +2025,7 @@ function signDialog(tab0) {
   const m = modal(`<div class="dlg-h"><h3>Buat tanda tangan</h3><button class="ib" data-x>${ic('x')}</button></div>
     <div class="seg" id="sgTabs"><button data-tab="draw">Gambar</button><button data-tab="type">Ketik</button><button data-tab="upload">Unggah & hapus latar</button></div>
     <div id="sgBody" style="margin-top:12px"></div>
-    <div class="dlg-f"><label class="tgl" style="margin:0 auto 0 0"><input type="checkbox" id="sgStamp"><span>Simpan sebagai stempel</span></label><button class="btn" data-x>Batal</button><button class="btn primary" id="sgSave" disabled>Simpan & pakai</button></div>`, 'wide');
+    <div class="dlg-f"><label class="tgl" style="margin:0 auto 0 0"><input type="checkbox" id="sgStamp"><span>Simpan sebagai stempel</span></label><button class="btn" data-x>Batal</button><button class="btn primary" id="sgSave" disabled>Simpan & pakai</button></div>`, 'xl');
   let tab = tab0, getCanvas = () => null;
   const setReady = ok => { $('#sgSave', m).disabled = !ok; };
   const go = t => {
@@ -1632,17 +2037,19 @@ function signDialog(tab0) {
     return INK.map(c => `<button class="swatch ${cur === c[0] ? 'on' : ''}" data-ink="${c[0]}" style="background:${c[0]}" title="${c[1]}"></button>`).join('');
   }
   function tabDraw(body) {
-    body.innerHTML = `<canvas class="sigpad" id="sgPad"></canvas><div class="row" style="margin-top:10px">${inkRow(INK[0][0])}<span class="sp"></span><span class="sm mut">Tebal</span><input type="range" id="sgSize" min="1" max="7" step=".5" value="3" style="width:120px"><button class="btn sm" id="sgUndo">Urungkan</button><button class="btn sm" id="sgClear">Hapus</button></div>`;
-    const pad = new Pad($('#sgPad', body), () => setReady(!pad.empty));
-    requestAnimationFrame(() => pad.resize());
-    getCanvas = () => pad.output();
+    body.innerHTML = `<div class="padwrap"><canvas class="sigpad" id="sgPad"></canvas><span class="padhint" id="sgHint">Tanda tangan di sini dengan mouse, trackpad, jari, atau stylus</span></div><div class="row" style="margin-top:10px">${inkRow(INK[0][0])}<input type="color" id="sgCol" value="${INK[0][0]}" title="Warna lain"><span class="sp"></span><span class="sm mut">Tebal</span><input type="range" id="sgSize" min="1" max="9" step=".25" value="3.5" style="width:130px"><button class="btn sm" id="sgUndo">${ic('undo')}Urungkan</button><button class="btn sm" id="sgClear">Hapus</button></div>`;
+    const pad = new Pad($('#sgPad', body), () => { setReady(!pad.empty); $('#sgHint', body).hidden = !pad.empty; });
+    pad._size = 3.5;
+    $('#sgPad', body).addEventListener('pointerdown', () => { $('#sgHint', body).hidden = true; });
+    getCanvas = () => { const v = pad.vec(); return v && { vec: v, color: pad.color, canvas: vecCanvas(v, pad.color, 1000) }; };
+    const ink = c => { pad.recolor(c); $('#sgCol', body).value = c; $$('[data-ink]', body).forEach(b => b.classList.toggle('on', b.dataset.ink === c)); };
     body.onclick = e => {
       const i = e.target.closest('[data-ink]');
-      if (i) { pad.recolor(i.dataset.ink); $$('[data-ink]', body).forEach(b => b.classList.toggle('on', b === i)); }
-      if (e.target.id === 'sgUndo') pad.undo();
-      if (e.target.id === 'sgClear') pad.clear();
+      if (i) ink(i.dataset.ink);
+      if (e.target.closest('#sgUndo')) pad.undo();
+      if (e.target.closest('#sgClear')) pad.clear();
     };
-    body.oninput = e => { if (e.target.id === 'sgSize') pad.size = +e.target.value; };
+    body.oninput = e => { if (e.target.id === 'sgSize') pad.size = +e.target.value; if (e.target.id === 'sgCol') ink(e.target.value); };
     m._pad = pad;
   }
   function tabType(body) {
@@ -1663,7 +2070,7 @@ function signDialog(tab0) {
     };
     setTimeout(() => name.focus(), 30);
     getCanvas = async () => {
-      const t = name.value.trim(), px = 150;
+      const t = name.value.trim(), px = 260;
       await document.fonts.load(`${px}px "${font}"`, t).catch(() => { });
       const c = document.createElement('canvas'), x = c.getContext('2d');
       x.font = `${px}px "${font}", cursive`;
@@ -1720,7 +2127,8 @@ function signDialog(tab0) {
     const tb = e.target.closest('[data-tab]');
     if (tb) return go(tb.dataset.tab);
     if (e.target.id === 'sgSave') {
-      const c0 = await getCanvas(); if (!c0) return;
+      const got = await getCanvas(); if (!got) return;
+      const vec = got.vec || null, c0 = vec ? got.canvas : got;
       // batasi ukuran simpanan
       let c = c0;
       if (Math.max(c.width, c.height) > 1400) {
@@ -1729,13 +2137,13 @@ function signDialog(tab0) {
       }
       const blob = await new Promise(r => c.toBlob(r, 'image/png'));
       const stamp = $('#sgStamp', m).checked;
-      const r = { id: uid(), name: stamp ? 'Stempel' : 'Tanda tangan', kind: stamp ? 'stamp' : 'sig', blob, at: Date.now() };
+      const r = { id: uid(), name: stamp ? 'Stempel' : 'Tanda tangan', kind: stamp ? 'stamp' : 'sig', blob, at: Date.now(), ...(vec ? { vec, color: got.color } : {}) };
       await DB.put('sigs', r);
       m.close();
-      if (doc && $('#panel') && view === 'sign') { await renderSignPanel($('#panel')); await placeSignature(r); }
+      if (doc && view === 'sign' && $('#panel')) await renderSignPanel($('#panel'));
+      if (doc && $('#scroll')) await beginPlace(r);
     }
   });
-  window.__sgDlg = m;
   go(tab);
 }
 
@@ -2032,8 +2440,11 @@ addEventListener('keydown', e => {
     if (mod && k === 'a') { e.preventDefault(); pageSel = new Set(doc.pages.map(p => p.id)); markSel(); renderPgBar(); }
     return;
   }
+  if (k === 'escape' && placing) return cancelPlace();
+  if (k === 'escape' && popEl) return closePop();
   const s = selected();
   if (s) {
+    if ((s.o.type === 'tbox' || s.o.type === 'text') && !mod && !e.altKey && (k === 'enter' || e.key.length === 1)) { if (k === 'enter') e.preventDefault(); return startTextEdit(s.p, s.o.id); }
     if (k === 'delete' || k === 'backspace') { e.preventDefault(); objAction('del'); }
     else if (k === 'escape') selectObj(s.p.id, null);
     else if (k.startsWith('arrow')) {
@@ -2045,10 +2456,12 @@ addEventListener('keydown', e => {
     else if (mod && k === 'd') { e.preventDefault(); objAction('dup'); }
   } else if (k === 'escape' && tool !== 'select') setTool('select');
 });
+// font tampilan selesai dimuat: watermark/teks digambar ulang dengan ukuran yang benar
+document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', () => { if (doc && pgEls.size && !editingEl) refreshAllOverlays(); });
 let nudgeT = 0;
 // klik di luar kotak teks yang sedang diketik (selain bilah properti) menyelesaikan pengetikan
 addEventListener('pointerdown', e => {
-  if (editingEl && !e.target.closest('[contenteditable]') && !e.target.closest('#props')) commitText();
+  if (editingEl && !e.target.closest('[contenteditable], #props, #scroll, .pop')) commitText();
 }, true);
 addEventListener('resize', () => { if (fitMode && $('#scroll') && doc && pgEls.size) applyFit(); });
 
@@ -2058,5 +2471,5 @@ $('#home').hidden = false;
 
 window.PDFAPP = {
   get doc() { return doc; }, get view() { return view; }, get zoom() { return zoom; }, get lastResult() { return lastResult; }, get merge() { return merge; }, get sel() { return sel; },
-  openFiles, show, buildPdf, setTool, addToMerge, doMerge, openSave, undo, redo, commit, drawOverlay, selectObj, signDialog, DB, placeSignature, removeBackground, fileToCanvas, runCompress, runEnhance, get optState() { return optState; }, goHome, getRuns, startRunEdit, commitText, movePages, setPageSel: s => { pageSel = new Set(s); }, insertFiles, sources, assets,
+  openFiles, show, buildPdf, setTool, addToMerge, doMerge, openSave, undo, redo, commit, drawOverlay, selectObj, signDialog, DB, placeSignature, beginPlace, styleSig, get placing() { return placing; }, removeBackground, fileToCanvas, runCompress, runEnhance, get optState() { return optState; }, goHome, getRuns, startRunEdit, commitText, movePages, setPageSel: s => { pageSel = new Set(s); }, insertFiles, sources, assets,
 };

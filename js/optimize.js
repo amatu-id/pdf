@@ -1,6 +1,6 @@
 // optimize.js — analisis gambar di dalam PDF, kompres (turunkan DPI + kodekan ulang JPEG) dan tingkatkan resolusi.
 // Gambar diganti di tempatnya (teks & vektor tetap asli, tetap bisa dipilih). Halaman hanya dijadikan gambar bila diminta.
-import { PL, pdfjs, PDFJS_OPTS, prune, tick, canvasBlob, replaceWithImage } from './engine.js';
+import { PL, pdfjs, PDFJS_OPTS, prune, tick, canvasBlob, replaceWithImage } from './engine.js?v=2026121801';
 const N = s => PL.PDFName.of(s);
 const isStream = o => o && o.dict instanceof PL.PDFDict && o.contents instanceof Uint8Array;
 

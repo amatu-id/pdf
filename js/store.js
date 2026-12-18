@@ -1,5 +1,5 @@
 // store.js — IndexedDB `amatu-pdf` (ikut tersinkron lewat amatu.js) + Cache API untuk file besar (hanya di perangkat ini).
-const DB = 'amatu-pdf', BIG = 'amatu-pdf-big-v1', BIG_MIN = 18e6;
+const DB = 'amatu-pdf', BIG = 'amatu-pdf-big-v1', BIG_MIN = 50e6;
 let dbp = null;
 
 const STORES = { history: { keyPath: 'id' }, projects: { keyPath: 'id' }, sigs: { keyPath: 'id' }, files: undefined };
@@ -43,7 +43,7 @@ export const del = (store, k) => tx(store, 'readwrite', s => s.delete(k));
 
 const bigUrl = id => location.origin + '/pdf/_big/' + encodeURIComponent(id);
 
-// File ≤ 18 MB tersimpan di IndexedDB (ikut akun). Lebih besar: Cache API, hanya di perangkat ini.
+// File ≤ 50 MB tersimpan di IndexedDB (ikut akun). Lebih besar: Cache API, hanya di perangkat ini.
 export async function putFile(id, blob) {
   if (blob.size >= BIG_MIN && self.caches) {
     const c = await caches.open(BIG);
